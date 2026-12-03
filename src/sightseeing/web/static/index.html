@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Sightseeing — Real-Time Historical Companion</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Sightseeing — Live GPS Historical Companion</title>
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -23,7 +23,7 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <svg class="brand-mark" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
+        <svg class="brand-mark" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
           <path
             fill="currentColor"
             d="M12 2a7 7 0 0 0-7 7c0 5.1 6.1 12.1 6.4 12.4a.8.8 0 0 0 1.2 0C12.9 21.1 19 14.1 19 9a7 7 0 0 0-7-7m0 9.5a2.5 2.5 0 1 1 0-5a2.5 2.5 0 0 1 0 5"
@@ -31,55 +31,43 @@
         </svg>
         <div class="brand-copy">
           <h1>Sightseeing</h1>
-          <p class="brand-subtitle">Live Historical Walking Companion</p>
+          <p class="brand-subtitle">Live GPS Audio Guide</p>
         </div>
       </div>
 
-      <search class="search-bar">
-        <form id="explore-form" class="search-form">
-          <label for="explore-input" class="visually-hidden">Explore a city or landmark</label>
-          <input
-            id="explore-input"
-            name="query"
-            type="search"
-            placeholder="Explore any place (e.g. Plaza de Mayo, Colosseum)..."
-            autocomplete="off"
-            required
-          >
-          <button type="submit" class="btn btn-primary">Explore</button>
-        </form>
-      </search>
-
       <div class="toolbar-actions">
-        <button id="gps-toggle-btn" type="button" class="btn btn-accent" aria-pressed="false">
-          Live GPS
-        </button>
-        <button id="open-nearby-btn" type="button" class="btn btn-secondary">
+        <button id="open-nearby-btn" type="button" class="btn btn-topbar">
           Nearby Places
         </button>
-        <button id="open-settings-btn" type="button" class="btn btn-ghost">
-          Settings
+        <button id="open-settings-btn" type="button" class="btn btn-topbar btn-icon-mobile" aria-label="Settings">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.1 7.1 0 0 0-1.63-.94l-.36-2.54a.49.49 0 0 0-.49-.42h-3.84a.49.49 0 0 0-.49.42l-.36 2.54c-.58.23-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.12.22.39.3.6.22l2.39-.96c.5.39 1.05.71 1.63.94l.36 2.54c.05.24.25.42.49.42h3.84c.24 0 .44-.18.49-.42l.36-2.54c.58-.23 1.13-.55 1.63-.94l2.39.96c.22.08.48 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7"
+            />
+          </svg>
+          <span class="btn-label-desktop">Settings</span>
         </button>
       </div>
     </header>
 
     <main class="workspace">
-      <aside class="story-pane" aria-label="Historical narration and landmarks">
+      <aside class="story-pane" aria-label="Current guide and visited landmarks">
         <section class="status-banner" aria-live="polite">
           <span id="session-badge" class="pill pill-neutral">Ready</span>
           <p id="status-text" class="status-text">
-            Click anywhere on the map, search a city, or connect a Telegram Live Location session.
+            Tap Start Live GPS or tap anywhere on the map to uncover nearby history.
           </p>
         </section>
 
         <section id="narration-card" class="narration-card" aria-label="Current guide narration">
           <div class="narration-meta">
-            <h2 id="narration-headline">Your Personal Historian</h2>
+            <h2 id="narration-headline">Your Live Walking Guide</h2>
             <span id="provider-pill" class="pill pill-gold">Wikipedia + OSM + Gemini</span>
           </div>
-          <p id="place-subtitle" class="place-subtitle">No location selected yet</p>
+          <p id="place-subtitle" class="place-subtitle">Enable Live GPS or tap any street to start</p>
           <div id="narration-body" class="narration-body">
-            Select a point on the map, enable Live GPS, or open Nearby Places to uncover verified historical context and audio guides.
+            Start Live GPS to hear historical stories as you walk past landmarks, or tap the map to inspect a spot manually.
           </div>
           <div class="narration-actions">
             <button id="listen-audio-btn" type="button" class="btn btn-secondary" hidden>
@@ -91,19 +79,34 @@
           </div>
         </section>
 
-        <section class="landmarks-section" aria-label="Nearby historical landmarks">
+        <section class="landmarks-section" aria-label="Visited historical landmarks">
           <div class="landmarks-header">
-            <h2>Nearby Landmarks</h2>
-            <span id="poi-count" class="pill pill-neutral">0</span>
+            <h2>Visited Places</h2>
+            <span id="poi-count" class="pill pill-visited">0</span>
           </div>
+          <p id="poi-empty" class="empty-state">
+            Start Live GPS or tap a spot on the map. Every landmark you visit will be stamped here and marked on the map.
+          </p>
           <ul id="poi-list" class="poi-list"></ul>
         </section>
       </aside>
 
-      <section class="map-pane" aria-label="Interactive historical map">
+      <section class="map-pane" aria-label="Interactive visited places map">
         <div id="map" class="map-canvas"></div>
-        <div class="map-overlay-hint">
-          Click any spot on the map to uncover its history
+        <button
+          id="visited-map-pill"
+          type="button"
+          class="map-pill map-pill-visited"
+          title="Fit map to visited places"
+        >
+          <span class="visited-dot" aria-hidden="true"></span>
+          <span id="visited-map-count">0 visited</span>
+        </button>
+        <div class="gps-dock">
+          <button id="gps-toggle-btn" type="button" class="btn btn-gps" aria-pressed="false">
+            <span class="gps-indicator" aria-hidden="true"></span>
+            <span id="gps-btn-label">Start Live GPS</span>
+          </button>
         </div>
       </section>
     </main>
@@ -133,7 +136,7 @@
         </label>
       </div>
       <div class="dialog-footer">
-        <button id="reset-session-btn" type="button" class="btn btn-secondary">Reset Seen Landmarks</button>
+        <button id="reset-session-btn" type="button" class="btn btn-secondary">Reset Visited Places</button>
         <button type="submit" value="save" class="btn btn-primary">Done</button>
       </div>
     </form>

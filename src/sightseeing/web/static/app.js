@@ -13,16 +13,16 @@
     map: null,
     userMarker: null,
     accuracyCircle: null,
-    trailLine: null,
-    trailCoords: [],
-    poiLayer: null,
-    currentPois: [],
+    visitedLayer: null,
+    previewLayer: null,
+    visitedPois: new Map(),
   };
 
   const els = {
-    exploreForm: document.getElementById("explore-form"),
-    exploreInput: document.getElementById("explore-input"),
     gpsToggleBtn: document.getElementById("gps-toggle-btn"),
+    gpsBtnLabel: document.getElementById("gps-btn-label"),
+    visitedMapPill: document.getElementById("visited-map-pill"),
+    visitedMapCount: document.getElementById("visited-map-count"),
     openNearbyBtn: document.getElementById("open-nearby-btn"),
     openSettingsBtn: document.getElementById("open-settings-btn"),
     sessionBadge: document.getElementById("session-badge"),
@@ -35,6 +35,7 @@
     audioWrapper: document.getElementById("audio-wrapper"),
     guideAudio: document.getElementById("guide-audio"),
     poiCount: document.getElementById("poi-count"),
+    poiEmpty: document.getElementById("poi-empty"),
     poiList: document.getElementById("poi-list"),
     settingsDialog: document.getElementById("settings-dialog"),
     settingLanguage: document.getElementById("setting-language"),
@@ -56,6 +57,16 @@
     els.statusText.textContent = message;
   }
 
+  function escapeHtml(text) {
+    const div = document.createElement("div");
+    div.textContent = text == null ? "" : String(text);
+    return div.innerHTML;
+  }
+
+  function getVisitedArray() {
+    return Array.from(state.visitedPois.values()).reverse();
+  }
+
   function initMap() {
     if (typeof window.L === "undefined") {
       setStatus("Offline", "neutral", "Map tiles require Leaflet CDN; API controls still work.");
@@ -69,13 +80,8 @@
     }).addTo(map);
 
     state.map = map;
-    state.poiLayer = L.layerGroup().addTo(map);
-    state.trailLine = L.polyline([], {
-      color: "#c25134",
-      weight: 4,
-      opacity: 0.78,
-      dashArray: "6 6",
-    }).addTo(map);
+    state.previewLayer = L.layerGroup().addTo(map);
+    state.visitedLayer = L.layerGroup().addTo(map);
 
     map.on("click", async (evt) => {
       const { lat, lng } = evt.latlng;
@@ -108,18 +114,13 @@
       if (!state.accuracyCircle) {
         state.accuracyCircle = L.circle(latLng, {
           radius: accuracyM,
-          color: "#1d74e8",
+          color: "#2563eb",
           weight: 1,
           fillOpacity: 0.1,
         }).addTo(state.map);
       } else {
         state.accuracyCircle.setLatLng(latLng).setRadius(accuracyM);
       }
-    }
-
-    state.trailCoords.push(latLng);
-    if (state.trailLine) {
-      state.trailLine.setLatLngs(state.trailCoords);
     }
 
     if (recenter) {
@@ -206,39 +207,68 @@
     }
   }
 
-  function renderPois(pois) {
-    state.currentPois = pois || [];
-    els.poiCount.textContent = String(state.currentPois.length);
+  function renderVisitedMarkers() {
+    const visited = getVisitedArray();
+    const count = visited.length;
+    els.poiCount.textContent = String(count);
+    els.visitedMapCount.textContent = `${count} visited`;
+
+    if (!state.map || !state.visitedLayer) return;
+    state.visitedLayer.clearLayers();
+
+    visited.forEach((poi) => {
+      const markerIcon = L.divIcon({
+        className: "",
+        html: '<div class="visited-pin" title="Visited">&#10003;</div>',
+        iconSize: [30, 30],
+        iconAnchor: [15, 15],
+      });
+      const subline = [poi.category, poi.street].filter(Boolean).join(" · ");
+      const marker = L.marker([poi.latitude, poi.longitude], { icon: markerIcon }).addTo(
+        state.visitedLayer
+      );
+      marker.bindPopup(
+        `<strong>&#10003; ${escapeHtml(poi.name)}</strong>` +
+          (subline ? `<br>${escapeHtml(subline)}` : "")
+      );
+    });
+  }
+
+  function renderPreviewMarkers(pois) {
+    if (!state.map || !state.previewLayer) return;
+    state.previewLayer.clearLayers();
+
+    (pois || []).forEach((poi, index) => {
+      if (poi.poi_key && state.visitedPois.has(poi.poi_key)) return;
+      const markerIcon = L.divIcon({
+        className: "",
+        html: `<div class="poi-pin"><span>${index + 1}</span></div>`,
+        iconSize: [28, 28],
+        iconAnchor: [14, 28],
+      });
+      const marker = L.marker([poi.latitude, poi.longitude], { icon: markerIcon }).addTo(
+        state.previewLayer
+      );
+      marker.bindPopup(`<strong>${escapeHtml(poi.name)}</strong><br>${escapeHtml(poi.category)}`);
+    });
+  }
+
+  function renderVisitedList() {
+    const visited = getVisitedArray();
+    els.poiEmpty.hidden = visited.length > 0;
     els.poiList.innerHTML = "";
 
-    if (state.poiLayer) {
-      state.poiLayer.clearLayers();
-    }
-
-    state.currentPois.forEach((poi, index) => {
-      if (state.map && state.poiLayer) {
-        const markerIcon = L.divIcon({
-          className: "",
-          html: `<div class="poi-pin"><span>${index + 1}</span></div>`,
-          iconSize: [28, 28],
-          iconAnchor: [14, 28],
-        });
-        const marker = L.marker([poi.latitude, poi.longitude], { icon: markerIcon }).addTo(
-          state.poiLayer
-        );
-        marker.bindPopup(`<strong>${escapeHtml(poi.name)}</strong><br>${escapeHtml(poi.category)}`);
-      }
-
+    visited.forEach((poi) => {
       const item = document.createElement("li");
       item.className = "poi-card";
 
       const top = document.createElement("div");
       top.className = "poi-card-top";
       const title = document.createElement("h3");
-      title.textContent = `${index + 1}. ${poi.name}`;
+      title.textContent = poi.name;
       const cat = document.createElement("span");
-      cat.className = "pill pill-gold";
-      cat.textContent = poi.category || "landmark";
+      cat.className = "pill pill-visited";
+      cat.textContent = `✓ ${poi.category || "visited"}`;
       top.append(title, cat);
       item.appendChild(top);
 
@@ -249,6 +279,7 @@
       const metaParts = [
         distVal,
         dirVal,
+        poi.street || "",
         poi.architectural_style || "",
         poi.start_date ? `Built ${poi.start_date}` : "",
         poi.opening_hours ? `Hours: ${poi.opening_hours}` : "",
@@ -311,10 +342,22 @@
     });
   }
 
-  function escapeHtml(text) {
-    const div = document.createElement("div");
-    div.textContent = text == null ? "" : String(text);
-    return div.innerHTML;
+  function upsertVisitedPois(pois) {
+    (pois || []).forEach((poi) => {
+      if (
+        !poi ||
+        !poi.poi_key ||
+        typeof poi.latitude !== "number" ||
+        typeof poi.longitude !== "number"
+      ) {
+        return;
+      }
+      const prev = state.visitedPois.get(poi.poi_key) || {};
+      state.visitedPois.delete(poi.poi_key);
+      state.visitedPois.set(poi.poi_key, { ...prev, ...poi });
+    });
+    renderVisitedMarkers();
+    renderVisitedList();
   }
 
   async function ensureSession() {
@@ -357,8 +400,8 @@
     es.addEventListener("narration", (evt) => {
       const data = JSON.parse(evt.data);
       renderNarration(data.narration, data.place, data.audio_url);
-      renderPois(data.pois || []);
-      setStatus("Narrated", "live", `Updated with ${data.pois ? data.pois.length : 0} landmarks`);
+      upsertVisitedPois(data.pois || []);
+      setStatus("Narrated", "live", `Updated with ${data.pois ? data.pois.length : 0} visited stops`);
     });
 
     es.addEventListener("audio_ready", (evt) => {
@@ -371,7 +414,11 @@
     });
 
     es.addEventListener("session_reset", () => {
-      setStatus("Reset", "neutral", "Seen landmarks cleared for this walking session.");
+      state.visitedPois.clear();
+      if (state.previewLayer) state.previewLayer.clearLayers();
+      renderVisitedMarkers();
+      renderVisitedList();
+      setStatus("Reset", "neutral", "Visited landmarks cleared for this session.");
     });
 
     es.onerror = () => {
@@ -382,7 +429,7 @@
   async function loadExistingSession(sessionId) {
     const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
     if (!resp.ok) {
-      setStatus("Ready", "neutral", "Session expired or missing; click anywhere to explore.");
+      setStatus("Ready", "neutral", "Session expired or missing; start Live GPS or tap the map.");
       state.sessionId = null;
       return;
     }
@@ -393,10 +440,6 @@
     els.settingRadius.value = String(state.radiusM);
     els.radiusReadout.textContent = `${state.radiusM} m`;
 
-    if (snap.track_points && snap.track_points.length) {
-      state.trailCoords = snap.track_points.map((pt) => [pt.latitude, pt.longitude]);
-      if (state.trailLine) state.trailLine.setLatLngs(state.trailCoords);
-    }
     if (snap.current_location) {
       updateUserPosition(
         snap.current_location.latitude,
@@ -406,7 +449,11 @@
       );
     }
     if (snap.seen_pois && snap.seen_pois.length) {
-      renderPois(snap.seen_pois);
+      upsertVisitedPois([...snap.seen_pois].reverse());
+      if (!snap.current_location && state.map) {
+        const bounds = L.latLngBounds(getVisitedArray().map((p) => [p.latitude, p.longitude]));
+        state.map.fitBounds(bounds, { padding: [48, 48], maxZoom: 17 });
+      }
       const latest = snap.seen_pois[0];
       renderNarration(
         {
@@ -422,7 +469,7 @@
   }
 
   async function discoverAt(lat, lon) {
-    setStatus("Searching", "neutral", `Discovering history around ${lat.toFixed(4)}, ${lon.toFixed(4)}...`);
+    setStatus("Searching", "neutral", `Checking landmarks on this block (${lat.toFixed(4)}, ${lon.toFixed(4)})...`);
     try {
       const sessionId = await ensureSession();
       const resp = await fetch("/api/discover", {
@@ -439,41 +486,17 @@
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
+      if (state.previewLayer) state.previewLayer.clearLayers();
       updateUserPosition(data.coordinates.latitude, data.coordinates.longitude, null, true);
       renderNarration(data.narration, data.place, data.audio_url);
-      renderPois(data.pois);
-      setStatus("Ready", "live", `Found ${data.pois.length} historical points nearby.`);
+      upsertVisitedPois(data.pois);
+      setStatus(
+        "Visited",
+        "live",
+        `Found ${data.pois.length} in this block · ${state.visitedPois.size} visited total.`
+      );
     } catch (err) {
       setStatus("Error", "neutral", `Discovery failed: ${err.message}`);
-    }
-  }
-
-  async function explorePlace(query) {
-    setStatus("Locating", "neutral", `Searching for "${query}"...`);
-    try {
-      const sessionId = await ensureSession();
-      const resp = await fetch("/api/explore", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          query,
-          language: state.language,
-          radius_m: state.radiusM,
-          audio: false,
-          session_id: sessionId,
-        }),
-      });
-      if (!resp.ok) {
-        const errPayload = await resp.json().catch(() => ({}));
-        throw new Error(errPayload.detail || `HTTP ${resp.status}`);
-      }
-      const data = await resp.json();
-      updateUserPosition(data.coordinates.latitude, data.coordinates.longitude, null, true);
-      renderNarration(data.narration, data.place, data.audio_url);
-      renderPois(data.pois);
-      setStatus("Ready", "live", `Explored ${query} (${data.pois.length} landmarks).`);
-    } catch (err) {
-      setStatus("Not Found", "neutral", err.message);
     }
   }
 
@@ -499,16 +522,17 @@
     updateUserPosition(lat, lon, accuracyM, true);
 
     if (outcome.should_notify && outcome.discovery) {
+      if (state.previewLayer) state.previewLayer.clearLayers();
       renderNarration(
         outcome.discovery.narration,
         outcome.discovery.place,
         outcome.discovery.audio_url
       );
-      renderPois(outcome.discovery.pois);
-      setStatus("New Stop", "live", label || "New historical landmark discovered!");
+      upsertVisitedPois(outcome.discovery.pois);
+      setStatus("New Stop", "live", label || "New historical landmark visited!");
     } else {
       const reason = outcome.skip_reason || "walking";
-      setStatus("Tracking", "live", `${label ? `${label} · ` : ""}Geofence check: ${reason}`);
+      setStatus("Live GPS", "live", `${label ? `${label} · ` : ""}Tracking (${reason})`);
     }
   }
 
@@ -534,7 +558,7 @@
       navigator.geolocation.clearWatch(state.watchId);
       state.watchId = null;
       els.gpsToggleBtn.setAttribute("aria-pressed", "false");
-      els.gpsToggleBtn.textContent = "Live GPS";
+      els.gpsBtnLabel.textContent = "Start Live GPS";
       setStatus("Paused", "neutral", "Browser GPS tracking stopped.");
       return;
     }
@@ -546,7 +570,7 @@
 
     let firstFix = true;
     els.gpsToggleBtn.setAttribute("aria-pressed", "true");
-    els.gpsToggleBtn.textContent = "Stop GPS";
+    els.gpsBtnLabel.textContent = "Stop Live GPS";
     setStatus("GPS Active", "live", "Waiting for GPS lock...");
 
     state.watchId = navigator.geolocation.watchPosition(
@@ -558,7 +582,7 @@
           accuracy,
           Number.isFinite(heading) ? heading : null,
           firstFix,
-          "Browser GPS"
+          "Live GPS"
         );
         firstFix = false;
       },
@@ -566,7 +590,7 @@
         setStatus(
           "GPS Error",
           "neutral",
-          `${err.message} Browser GPS requires HTTPS on non-localhost URLs (enable Tailscale HTTPS or use Telegram Share Live Location).`
+          `${err.message} Browser GPS requires HTTPS on non-localhost URLs (use Tailscale HTTPS or Telegram Share Live Location).`
         );
       },
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
@@ -714,11 +738,11 @@
       mapBtn.textContent = "Show on Map";
       mapBtn.addEventListener("click", () => {
         els.nearbyDialog.close();
-        renderPois(pois);
+        renderPreviewMarkers(pois);
         if (state.map) {
           state.map.setView([poi.latitude, poi.longitude], 17, { animate: true });
         }
-        setStatus("Nearby", "live", `Showing ${pois.length} places around ${poi.name}`);
+        setStatus("Nearby", "live", `Previewing ${pois.length} places around ${poi.name}`);
       });
 
       actions.append(inspectBtn, mapBtn);
@@ -802,13 +826,19 @@
       }
     });
 
-    els.exploreForm.addEventListener("submit", async (evt) => {
-      evt.preventDefault();
-      const query = els.exploreInput.value.trim();
-      if (query) await explorePlace(query);
-    });
-
     els.gpsToggleBtn.addEventListener("click", toggleGps);
+
+    els.visitedMapPill.addEventListener("click", () => {
+      const visited = getVisitedArray();
+      if (!visited.length) {
+        setStatus("Ready", "neutral", "No visited places yet. Start Live GPS or tap the map.");
+        return;
+      }
+      if (state.map) {
+        const bounds = L.latLngBounds(visited.map((p) => [p.latitude, p.longitude]));
+        state.map.fitBounds(bounds, { padding: [48, 48], maxZoom: 17 });
+      }
+    });
 
     els.openSettingsBtn.addEventListener("click", () => {
       els.settingsDialog.showModal();
@@ -848,7 +878,11 @@
       await fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/reset`, {
         method: "POST",
       });
-      setStatus("Reset", "neutral", "Seen landmarks cleared.");
+      state.visitedPois.clear();
+      if (state.previewLayer) state.previewLayer.clearLayers();
+      renderVisitedMarkers();
+      renderVisitedList();
+      setStatus("Reset", "neutral", "Visited landmarks cleared.");
     });
   }
 

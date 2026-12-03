@@ -81,6 +81,10 @@ async def test_fastapi_endpoints_end_to_end_mocked(tmp_settings: Settings) -> No
                 assert home.status_code == 200
                 assert "Sightseeing" in home.text
                 assert "Nearby Places" in home.text
+                assert "Start Live GPS" in home.text
+                assert "Visited Places" in home.text
+                assert "explore-form" not in home.text
+                assert "explore-input" not in home.text
                 assert "Walk Simulator" not in home.text
                 assert "sim-dialog" not in home.text
 
