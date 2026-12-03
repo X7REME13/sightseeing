@@ -101,7 +101,7 @@ class TourismEngine:
         coords: Coordinates,
         *,
         lang: str = "es",
-        radius_m: int = 400,
+        radius_m: int = 150,
         generate_audio: bool = True,
         session_id: str | None = None,
     ) -> DiscoveryResponse:
@@ -138,6 +138,11 @@ class TourismEngine:
                 narrated=True,
                 place=place,
             )
+            await self.db.save_last_narration(
+                session_id,
+                narration.headline,
+                narration.audio_script,
+            )
             self.event_bus.publish(
                 session_id,
                 "location_update",
@@ -172,7 +177,7 @@ class TourismEngine:
         query: str,
         *,
         lang: str = "es",
-        radius_m: int = 500,
+        radius_m: int = 150,
         generate_audio: bool = True,
         session_id: str | None = None,
     ) -> DiscoveryResponse | None:
@@ -321,6 +326,11 @@ class TourismEngine:
             narrated=True,
             place=place,
         )
+        await self.db.save_last_narration(
+            session_id,
+            narration.headline,
+            narration.audio_script,
+        )
 
         response = DiscoveryResponse(
             session_id=session_id,
@@ -357,6 +367,7 @@ class TourismEngine:
         *,
         is_live_session: bool,
         is_initial: bool,
+        generate_audio: bool | None = None,
     ) -> LiveUpdateOutcome:
         """Entry point for Telegram `message.location` and `edited_message.location`."""
         prefs = await self.db.get_or_create_preferences(
@@ -369,16 +380,90 @@ class TourismEngine:
             telegram_message_id=telegram_message_id,
             force_new=(is_initial and is_live_session),
         )
+        audio_flag = prefs.audio_enabled if generate_audio is None else generate_audio
         return await self.handle_session_location(
             session["session_id"],
             coords,
             is_initial=is_initial,
             lang=prefs.language,
             radius_m=prefs.radius_m,
-            audio_enabled=prefs.audio_enabled,
+            audio_enabled=audio_flag,
             min_move_m=prefs.min_move_m,
             cooldown_sec=prefs.cooldown_sec,
         )
+
+    async def synthesize_discovery_audio(
+        self,
+        discovery: DiscoveryResponse,
+        *,
+        lang: str = "es",
+    ) -> AudioAsset | None:
+        """Synthesize TTS audio for an already-prepared discovery and broadcast SSE `audio_ready`."""
+        script = discovery.narration.audio_script
+        if not script:
+            return None
+
+        audio = await self.tts.synthesize(script, lang=lang)
+        if audio is None:
+            return None
+
+        discovery.audio = audio
+        discovery.audio_url = self.build_audio_url(audio)
+
+        if discovery.session_id:
+            featured_keys = {
+                poi.poi_key
+                for poi in discovery.pois
+                if poi.name in set(discovery.narration.featured_pois)
+            }
+            if not featured_keys and discovery.pois:
+                featured_keys = {discovery.pois[0].poi_key}
+            if discovery.pois:
+                await self.db.record_seen_pois(
+                    discovery.session_id,
+                    discovery.pois,
+                    narrated_summary=discovery.narration.chat_summary,
+                    audio_id=audio.audio_id,
+                    mark_featured_keys=featured_keys,
+                )
+            self.event_bus.publish(
+                discovery.session_id,
+                "audio_ready",
+                {
+                    "audio_url": discovery.audio_url,
+                    "headline": discovery.narration.headline,
+                },
+            )
+        return audio
+
+    async def synthesize_session_latest_audio(
+        self,
+        session_id: str,
+        *,
+        lang: str | None = None,
+    ) -> tuple[str, AudioAsset] | None:
+        """Generate on-demand TTS audio for the latest stored narration in `session_id`."""
+        session = await self.db.get_session(session_id)
+        if session is None:
+            return None
+        script = session.get("last_audio_script")
+        if not script:
+            return None
+        headline = session.get("last_headline") or "Sightseeing"
+        effective_lang = lang or session.get("language") or self.settings.default_language
+        audio = await self.tts.synthesize(script, lang=effective_lang)
+        if audio is None:
+            return None
+
+        self.event_bus.publish(
+            session_id,
+            "audio_ready",
+            {
+                "audio_url": self.build_audio_url(audio),
+                "headline": headline,
+            },
+        )
+        return headline, audio
 
     async def narrate_poi_from_session(
         self,
@@ -437,6 +522,11 @@ class TourismEngine:
             narrated_summary=narration.chat_summary,
             audio_id=audio.audio_id if audio else None,
             mark_featured_keys={poi.poi_key},
+        )
+        await self.db.save_last_narration(
+            session_id,
+            narration.headline,
+            narration.audio_script,
         )
         self.event_bus.publish(
             session_id,

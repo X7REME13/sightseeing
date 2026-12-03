@@ -12,7 +12,7 @@ from typing import AsyncIterator, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from telegram import Update
@@ -55,7 +55,7 @@ class DiscoverRequest(BaseModel):
     accuracy_m: float | None = Field(default=None, ge=0.0)
     heading: float | None = Field(default=None, ge=0.0, le=360.0)
     language: Literal["es", "en"] | None = None
-    radius_m: int | None = Field(default=None, ge=100, le=3000)
+    radius_m: int | None = Field(default=None, ge=30, le=3000)
     audio: bool = True
     session_id: str | None = None
 
@@ -65,7 +65,7 @@ class ExploreRequest(BaseModel):
 
     query: str = Field(min_length=2, max_length=200)
     language: Literal["es", "en"] | None = None
-    radius_m: int | None = Field(default=None, ge=100, le=3000)
+    radius_m: int | None = Field(default=None, ge=30, le=3000)
     audio: bool = True
     session_id: str | None = None
 
@@ -74,7 +74,7 @@ class CreateSessionRequest(BaseModel):
     """Payload for `POST /api/sessions`."""
 
     language: Literal["es", "en"] | None = None
-    radius_m: int | None = Field(default=None, ge=100, le=3000)
+    radius_m: int | None = Field(default=None, ge=30, le=3000)
 
 
 class SessionLocationRequest(BaseModel):
@@ -87,7 +87,7 @@ class SessionLocationRequest(BaseModel):
     is_initial: bool = False
     audio: bool = True
     language: Literal["es", "en"] | None = None
-    radius_m: int | None = Field(default=None, ge=100, le=3000)
+    radius_m: int | None = Field(default=None, ge=30, le=3000)
 
 
 class NarratePoiResponse(BaseModel):
@@ -115,6 +115,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cfg.db_path,
             default_language=cfg.default_language,
             default_radius_m=cfg.default_radius_m,
+            default_audio_mode=cfg.default_audio_mode,
         )
         await db.init()
 
@@ -168,6 +169,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> Response:
+        return Response(status_code=204)
+
     @app.get("/api/health")
     async def health(request: Request) -> dict[str, object]:
         ptb = getattr(request.app.state, "ptb_app", None)
@@ -181,6 +186,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "tts_engine": cfg.tts_engine,
             "default_language": cfg.default_language,
             "default_radius_m": cfg.default_radius_m,
+            "default_audio_mode": cfg.default_audio_mode,
         }
 
     @app.post("/api/discover", response_model=DiscoveryResponse)
@@ -297,6 +303,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             narration=narration,
             audio_url=engine.build_audio_url(audio_asset),
         )
+
+    @app.post("/api/sessions/{session_id}/audio")
+    async def api_session_audio(
+        session_id: str,
+        request: Request,
+        lang: Literal["es", "en"] | None = Query(default=None),
+    ) -> dict[str, str | None]:
+        engine: TourismEngine = request.app.state.engine
+        result = await engine.synthesize_session_latest_audio(session_id, lang=lang)
+        if result is None:
+            raise HTTPException(
+                status_code=404,
+                detail="No narration available for audio synthesis in this session.",
+            )
+        headline, audio = result
+        return {
+            "headline": headline,
+            "audio_url": engine.build_audio_url(audio),
+        }
 
     @app.post("/api/sessions/{session_id}/reset")
     async def api_reset_session(session_id: str, request: Request) -> dict[str, object]:

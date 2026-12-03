@@ -79,9 +79,9 @@ docker compose up -d --build
 | `/explore <place>` | Forward-geocode and narrate any city or landmark |
 | `/nearby` | Re-analyze landmarks around your latest position |
 | `/map` | Get the live map URL (or Telegram Mini App button over HTTPS) |
-| `/audio [on\|off]` | Toggle OGG/Opus voice guide notes |
+| `/audio [walking\|always\|off]` | Audio mode (`walking`: auto while walking; `always`; or `off`) |
 | `/lang [es\|en]` | Switch narration and Wikipedia language |
-| `/radius <100-3000>` | Adjust search radius in meters |
+| `/radius <30-3000>` | Adjust line-of-sight search radius in meters (default `150 m`) |
 | `/status` | Inspect active walking session stats |
 | `/reset` | Clear seen landmarks for a fresh repeat walk |
 | `/help` | Show command summary |

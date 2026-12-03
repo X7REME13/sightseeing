@@ -37,12 +37,19 @@ def _parse_dt(value: str | None) -> datetime:
 class Database:
     """Async SQLite repository storing preferences, walking sessions, breadcrumbs, and POIs."""
 
-    def __init__(self, db_path: Path, default_language: str = "es", default_radius_m: int = 400) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        default_language: str = "es",
+        default_radius_m: int = 150,
+        default_audio_mode: Literal["walking", "always", "off"] = "walking",
+    ) -> None:
         self.db_path = db_path
         self.default_language: Literal["es", "en"] = (
             "en" if default_language.lower().startswith("en") else "es"
         )
         self.default_radius_m = default_radius_m
+        self.default_audio_mode: Literal["walking", "always", "off"] = default_audio_mode
         self._conn: aiosqlite.Connection | None = None
 
     @property
@@ -67,10 +74,11 @@ class Database:
             CREATE TABLE IF NOT EXISTS user_preferences (
                 chat_id INTEGER PRIMARY KEY,
                 language TEXT NOT NULL DEFAULT 'es',
-                radius_m INTEGER NOT NULL DEFAULT 400,
+                radius_m INTEGER NOT NULL DEFAULT 150,
                 audio_enabled INTEGER NOT NULL DEFAULT 1,
-                min_move_m REAL NOT NULL DEFAULT 40.0,
-                cooldown_sec INTEGER NOT NULL DEFAULT 45,
+                audio_mode TEXT NOT NULL DEFAULT 'walking',
+                min_move_m REAL NOT NULL DEFAULT 25.0,
+                cooldown_sec INTEGER NOT NULL DEFAULT 20,
                 updated_at TEXT NOT NULL
             );
 
@@ -80,7 +88,7 @@ class Database:
                 chat_id INTEGER,
                 telegram_message_id INTEGER,
                 language TEXT NOT NULL DEFAULT 'es',
-                radius_m INTEGER NOT NULL DEFAULT 400,
+                radius_m INTEGER NOT NULL DEFAULT 150,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 last_lat REAL,
                 last_lon REAL,
@@ -89,6 +97,8 @@ class Database:
                 last_query_lat REAL,
                 last_query_lon REAL,
                 last_narration_at TEXT,
+                last_headline TEXT,
+                last_audio_script TEXT,
                 place_json TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -136,7 +146,16 @@ class Database:
                 ON seen_pois (session_id, discovered_at DESC, id DESC);
             """
         )
+        await self._ensure_column("user_preferences", "audio_mode", "TEXT NOT NULL DEFAULT 'walking'")
+        await self._ensure_column("sessions", "last_headline", "TEXT")
+        await self._ensure_column("sessions", "last_audio_script", "TEXT")
         await self._conn.commit()
+
+    async def _ensure_column(self, table: str, column: str, definition: str) -> None:
+        async with self.conn.execute(f"PRAGMA table_info({table})") as cursor:
+            cols = {row["name"] for row in await cursor.fetchall()}
+        if column not in cols:
+            await self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     async def close(self) -> None:
         """Close the underlying SQLite connection gracefully."""
@@ -148,8 +167,8 @@ class Database:
         self,
         chat_id: int,
         *,
-        min_move_m: float = 40.0,
-        cooldown_sec: int = 45,
+        min_move_m: float = 25.0,
+        cooldown_sec: int = 20,
     ) -> UserPreferences:
         """Fetch preferences for `chat_id` or insert defaults if absent."""
         async with self.conn.execute(
@@ -160,29 +179,47 @@ class Database:
 
         if row is None:
             now = _utc_now_iso()
+            audio_enabled = self.default_audio_mode != "off"
             await self.conn.execute(
                 """
                 INSERT INTO user_preferences (
-                    chat_id, language, radius_m, audio_enabled, min_move_m, cooldown_sec, updated_at
-                ) VALUES (?, ?, ?, 1, ?, ?, ?)
+                    chat_id, language, radius_m, audio_enabled, audio_mode, min_move_m, cooldown_sec, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (chat_id, self.default_language, self.default_radius_m, min_move_m, cooldown_sec, now),
+                (
+                    chat_id,
+                    self.default_language,
+                    self.default_radius_m,
+                    int(audio_enabled),
+                    self.default_audio_mode,
+                    min_move_m,
+                    cooldown_sec,
+                    now,
+                ),
             )
             await self.conn.commit()
             return UserPreferences(
                 chat_id=chat_id,
                 language=self.default_language,
                 radius_m=self.default_radius_m,
-                audio_enabled=True,
+                audio_enabled=audio_enabled,
+                audio_mode=self.default_audio_mode,
                 min_move_m=min_move_m,
                 cooldown_sec=cooldown_sec,
             )
+
+        raw_mode = row["audio_mode"] if "audio_mode" in row.keys() else None
+        if raw_mode not in ("walking", "always", "off"):
+            mode: Literal["walking", "always", "off"] = "walking" if row["audio_enabled"] else "off"
+        else:
+            mode = raw_mode
 
         return UserPreferences(
             chat_id=row["chat_id"],
             language="en" if row["language"] == "en" else "es",
             radius_m=row["radius_m"],
-            audio_enabled=bool(row["audio_enabled"]),
+            audio_enabled=(mode != "off"),
+            audio_mode=mode,
             min_move_m=row["min_move_m"],
             cooldown_sec=row["cooldown_sec"],
         )
@@ -194,16 +231,32 @@ class Database:
         language: Literal["es", "en"] | None = None,
         radius_m: int | None = None,
         audio_enabled: bool | None = None,
+        audio_mode: Literal["walking", "always", "off"] | None = None,
         min_move_m: float | None = None,
         cooldown_sec: int | None = None,
     ) -> UserPreferences:
         """Update one or more user preference fields and mirror language/radius to active sessions."""
         current = await self.get_or_create_preferences(chat_id)
+        if audio_mode is not None:
+            resolved_mode: Literal["walking", "always", "off"] = audio_mode
+            resolved_enabled = audio_mode != "off"
+        elif audio_enabled is not None:
+            resolved_enabled = audio_enabled
+            resolved_mode = (
+                "walking"
+                if audio_enabled and current.audio_mode == "off"
+                else (current.audio_mode if audio_enabled else "off")
+            )
+        else:
+            resolved_mode = current.audio_mode
+            resolved_enabled = current.audio_enabled
+
         updated = UserPreferences(
             chat_id=chat_id,
             language=language if language is not None else current.language,
             radius_m=radius_m if radius_m is not None else current.radius_m,
-            audio_enabled=audio_enabled if audio_enabled is not None else current.audio_enabled,
+            audio_enabled=resolved_enabled,
+            audio_mode=resolved_mode,
             min_move_m=min_move_m if min_move_m is not None else current.min_move_m,
             cooldown_sec=cooldown_sec if cooldown_sec is not None else current.cooldown_sec,
         )
@@ -211,13 +264,15 @@ class Database:
         await self.conn.execute(
             """
             UPDATE user_preferences
-            SET language = ?, radius_m = ?, audio_enabled = ?, min_move_m = ?, cooldown_sec = ?, updated_at = ?
+            SET language = ?, radius_m = ?, audio_enabled = ?, audio_mode = ?,
+                min_move_m = ?, cooldown_sec = ?, updated_at = ?
             WHERE chat_id = ?
             """,
             (
                 updated.language,
                 updated.radius_m,
                 int(updated.audio_enabled),
+                updated.audio_mode,
                 updated.min_move_m,
                 updated.cooldown_sec,
                 now,
@@ -396,6 +451,23 @@ class Database:
                 """,
                 (lat, lon, place.model_dump_json() if place else None, now, session_id),
             )
+        await self.conn.commit()
+
+    async def save_last_narration(
+        self,
+        session_id: str,
+        headline: str,
+        audio_script: str,
+    ) -> None:
+        """Persist the latest narration script on a session for on-demand audio playback."""
+        await self.conn.execute(
+            """
+            UPDATE sessions
+            SET last_headline = ?, last_audio_script = ?, updated_at = ?
+            WHERE session_id = ?
+            """,
+            (headline, audio_script, _utc_now_iso(), session_id),
+        )
         await self.conn.commit()
 
     async def deactivate_session(self, session_id: str) -> None:

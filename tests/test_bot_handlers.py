@@ -178,3 +178,115 @@ async def test_telegram_commands_and_live_location_flow(
     await cmd_status(start_upd, _make_context(engine, bot))  # type: ignore[arg-type]
     assert "Catedral" not in reply_mock.await_args.args[0]
     assert "2" in reply_mock.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_telegram_walking_audio_mode_and_on_demand_button(
+    tmp_settings: Settings,
+    db: Database,
+    tmp_path: Path,
+) -> None:
+    ogg_file = tmp_path / "walk_voice.ogg"
+    ogg_file.write_bytes(b"OggS\x00\x02dummyopus")
+
+    poi1 = HistoricalPOI(
+        poi_key="osm:way/1",
+        name="Peatonal Sarmiento",
+        latitude=-32.8901,
+        longitude=-68.8424,
+        distance_m=18.0,
+        bearing_deg=270.0,
+        cardinal_direction="O",
+        walking_minutes=0.2,
+        category="plaza / park",
+        summary="Paseo peatonal histórico frente a la iglesia.",
+    )
+    poi2 = HistoricalPOI(
+        poi_key="osm:node/2",
+        name="Parroquia Santiago Apóstol",
+        latitude=-32.8903,
+        longitude=-68.8419,
+        distance_m=32.0,
+        bearing_deg=110.0,
+        cardinal_direction="E",
+        walking_minutes=0.4,
+        category="church / temple",
+        summary="Templo histórico sobre la Peatonal Sarmiento.",
+    )
+
+    engine = TourismEngine(
+        settings=tmp_settings,
+        db=db,
+        aggregator=FakeAggregator([poi1]),  # type: ignore[arg-type]
+        narrator=GeminiNarrator(tmp_settings),
+        tts=FakeTTS(ogg_file),             # type: ignore[arg-type]
+    )
+    bot = SimpleNamespace(
+        send_chat_action=AsyncMock(),
+        send_message=AsyncMock(),
+        send_voice=AsyncMock(),
+    )
+
+    chat_id = 998877
+    reply_mock = AsyncMock()
+    cmd_upd = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=chat_id),
+        message=SimpleNamespace(reply_text=reply_mock),
+    )
+    await cmd_radius(cmd_upd, _make_context(engine, bot, ["60"]))  # type: ignore[arg-type]
+    await cmd_audio(cmd_upd, _make_context(engine, bot, ["walking"]))  # type: ignore[arg-type]
+
+    prefs = await db.get_or_create_preferences(chat_id)
+    assert prefs.radius_m == 60
+    assert prefs.audio_mode == "walking"
+
+    # 1. Static / initial location sends text immediately WITHOUT auto voice, and adds 🎧 button
+    init_upd = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=chat_id),
+        message=SimpleNamespace(
+            message_id=10,
+            location=SimpleNamespace(
+                latitude=-32.890124,
+                longitude=-68.842349,
+                horizontal_accuracy=10.0,
+                heading=90.0,
+                live_period=3600,
+            ),
+        ),
+    )
+    await on_location(init_upd, _make_context(engine, bot))  # type: ignore[arg-type]
+    assert bot.send_message.await_count == 1
+    assert bot.send_voice.await_count == 0
+    markup = bot.send_message.await_args.kwargs["reply_markup"]
+    cb_values = [btn.callback_data for row in markup.inline_keyboard for btn in row]
+    assert "a|latest" in cb_values
+
+    # 2. Tapping 🎧 Listen Audio callback generates voice note on demand
+    listen_cb = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=chat_id),
+        callback_query=SimpleNamespace(data="a|latest", answer=AsyncMock()),
+    )
+    await on_callback(listen_cb, _make_context(engine, bot))  # type: ignore[arg-type]
+    assert bot.send_voice.await_count == 1
+
+    # 3. Walking movement (edited_message.location) auto-sends BOTH text AND OGG voice note
+    engine.aggregator = FakeAggregator([poi1, poi2])  # type: ignore[assignment]
+    await db.conn.execute("UPDATE user_preferences SET cooldown_sec = 0 WHERE chat_id = ?", (chat_id,))
+    await db.conn.commit()
+
+    walk_upd = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=chat_id),
+        edited_message=SimpleNamespace(
+            message_id=10,
+            location=SimpleNamespace(
+                latitude=-32.890300,
+                longitude=-68.841900,
+                horizontal_accuracy=10.0,
+                heading=110.0,
+            ),
+        ),
+    )
+    await on_edited_location(walk_upd, _make_context(engine, bot))  # type: ignore[arg-type]
+    assert bot.send_message.await_count == 2
+    assert bot.send_voice.await_count == 2
+    assert "Parroquia Santiago Apóstol" in bot.send_message.await_args.kwargs["text"]

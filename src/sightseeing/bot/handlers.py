@@ -47,8 +47,14 @@ def _build_poi_keyboard(
     session_id: str | None,
     engine: TourismEngine,
     lang: str,
+    *,
+    include_listen_btn: bool = False,
 ) -> InlineKeyboardMarkup | None:
     rows: list[list[InlineKeyboardButton]] = []
+    if include_listen_btn and session_id:
+        listen_label = "🎧 Escuchar audio" if lang == "es" else "🎧 Listen Audio"
+        rows.append([InlineKeyboardButton(text=listen_label, callback_data="a|latest")])
+
     for poi in pois[:4]:
         # Keep callback_data <= 64 bytes per Telegram Bot API limit.
         cb_data = f"p|{poi.poi_key}"
@@ -76,6 +82,7 @@ def _format_discovery_html(
     lang: str,
     *,
     live_badge: bool = False,
+    live_walking_hint: bool = False,
 ) -> str:
     headline = html.escape(discovery.narration.headline)
     summary = html.escape(discovery.narration.chat_summary)
@@ -95,6 +102,14 @@ def _format_discovery_html(
             safe_url = html.escape(poi.source_url or "", quote=True)
             safe_name = html.escape(poi.name)
             lines.append(f'• <a href="{safe_url}">{safe_name}</a> ({round(poi.distance_m)} m)')
+
+    if live_walking_hint:
+        hint = (
+            "🚶 <i>Modo caminata activo: mientras caminás te mando texto + audio automáticamente.</i>"
+            if lang == "es"
+            else "🚶 <i>Walking mode active: text + voice notes will arrive automatically as you walk.</i>"
+        )
+        lines.extend(["", hint])
 
     if discovery.session_id and not engine.settings.has_public_https:
         map_url = f"{engine.settings.public_base_url}/?session={discovery.session_id}"
@@ -139,9 +154,24 @@ async def _deliver_discovery(
     lang: str,
     *,
     live_badge: bool = False,
+    send_audio: bool = False,
+    live_walking_hint: bool = False,
 ) -> None:
-    text = _format_discovery_html(discovery, engine, lang, live_badge=live_badge)
-    keyboard = _build_poi_keyboard(discovery.pois, discovery.session_id, engine, lang)
+    text = _format_discovery_html(
+        discovery,
+        engine,
+        lang,
+        live_badge=live_badge,
+        live_walking_hint=live_walking_hint,
+    )
+    include_listen = bool(not send_audio and discovery.narration.audio_script)
+    keyboard = _build_poi_keyboard(
+        discovery.pois,
+        discovery.session_id,
+        engine,
+        lang,
+        include_listen_btn=include_listen,
+    )
     await bot.send_message(
         chat_id=chat_id,
         text=text,
@@ -149,9 +179,11 @@ async def _deliver_discovery(
         disable_web_page_preview=True,
         reply_markup=keyboard,
     )
-    if discovery.audio:
-        voice_caption = f"🎧 {discovery.narration.headline}"
-        await _send_voice_note(bot, chat_id, discovery.audio, voice_caption)
+    if send_audio and discovery.narration.audio_script:
+        await bot.send_chat_action(chat_id=chat_id, action=ChatAction.RECORD_VOICE)
+        audio = discovery.audio or await engine.synthesize_discovery_audio(discovery, lang=lang)
+        if audio:
+            await _send_voice_note(bot, chat_id, audio, f"🎧 {discovery.narration.headline}")
 
 
 def _get_engine(context: ContextTypes.DEFAULT_TYPE) -> TourismEngine:
@@ -211,9 +243,9 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "📖 <b>Comandos de Sightseeing</b>\n\n"
             "• <code>/explore &lt;lugar&gt;</code> — Explora cualquier ciudad o monumento\n"
             "• <code>/nearby</code> — Reanaliza tu última ubicación conocida\n"
-            "• <code>/audio [on|off]</code> — Activa o desactiva notas de voz\n"
+            "• <code>/audio [walking|always|off]</code> — Audio automático solo al caminar, siempre o apagado\n"
             "• <code>/lang [es|en]</code> — Cambia idioma (español / inglés)\n"
-            "• <code>/radius &lt;100-3000&gt;</code> — Radio de búsqueda en metros\n"
+            "• <code>/radius &lt;30-3000&gt;</code> — Radio visual en metros (default 150 m)\n"
             "• <code>/map</code> — Enlace al mapa interactivo en tiempo real\n"
             "• <code>/status</code> — Estado de la sesión actual\n"
             "• <code>/reset</code> — Reinicia los monumentos ya narrados"
@@ -223,9 +255,9 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "📖 <b>Sightseeing Commands</b>\n\n"
             "• <code>/explore &lt;place&gt;</code> — Explore any city or landmark\n"
             "• <code>/nearby</code> — Re-check landmarks near your last position\n"
-            "• <code>/audio [on|off]</code> — Toggle voice note narration\n"
+            "• <code>/audio [walking|always|off]</code> — Auto voice notes while walking, always, or off\n"
             "• <code>/lang [es|en]</code> — Switch language (es / en)\n"
-            "• <code>/radius &lt;100-3000&gt;</code> — Search radius in meters\n"
+            "• <code>/radius &lt;30-3000&gt;</code> — Line-of-sight search radius in meters (default 150 m)\n"
             "• <code>/map</code> — Open live interactive map companion\n"
             "• <code>/status</code> — Current walking session statistics\n"
             "• <code>/reset</code> — Clear seen landmarks for this session"
@@ -261,7 +293,7 @@ async def cmd_lang(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle `/audio [on|off]`."""
+    """Handle `/audio [walking|always|off]`."""
     if not update.effective_chat or not update.message:
         return
     engine = _get_engine(context)
@@ -269,19 +301,29 @@ async def cmd_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     prefs = await engine.db.get_or_create_preferences(chat_id)
 
     arg = context.args[0].lower().strip() if context.args else ""
-    if arg in ("on", "true", "1", "si", "sí"):
-        new_state = True
+    if arg in ("walking", "walk", "caminar"):
+        new_mode: Literal["walking", "always", "off"] = "walking"
+    elif arg in ("always", "siempre", "on", "true", "1", "si", "sí"):
+        new_mode = "always"
     elif arg in ("off", "false", "0", "no"):
-        new_state = False
+        new_mode = "off"
     else:
-        new_state = not prefs.audio_enabled
+        new_mode = "off" if prefs.audio_mode != "off" else "walking"
 
-    updated = await engine.db.update_preferences(chat_id, audio_enabled=new_state)
+    updated = await engine.db.update_preferences(chat_id, audio_mode=new_mode)
     if updated.language == "es":
-        msg = "🔊 Notas de voz <b>activadas</b>." if updated.audio_enabled else "🔇 Notas de voz <b>desactivadas</b>."
+        labels = {
+            "walking": "🚶 Audio configurado en modo <b>caminata</b> (se genera automáticamente al caminar; usá el botón 🎧 cuando estás quieto).",
+            "always": "🔊 Audio configurado en modo <b>siempre</b> (texto + audio en cada ubicación).",
+            "off": "🔇 Notas de voz <b>desactivadas</b>.",
+        }
     else:
-        msg = "🔊 Voice notes <b>enabled</b>." if updated.audio_enabled else "🔇 Voice notes <b>disabled</b>."
-    await update.message.reply_text(msg, parse_mode=ParseMode.HTML)
+        labels = {
+            "walking": "🚶 Audio mode set to <b>walking</b> (auto-generated while walking; tap 🎧 when standing still).",
+            "always": "🔊 Audio mode set to <b>always</b> (text + audio on every pin).",
+            "off": "🔇 Voice notes <b>disabled</b>.",
+        }
+    await update.message.reply_text(labels[updated.audio_mode], parse_mode=ParseMode.HTML)
 
 
 async def cmd_radius(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -294,9 +336,9 @@ async def cmd_radius(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     if not context.args:
         msg = (
-            f"📏 Radio actual: <b>{prefs.radius_m} m</b>. Uso: <code>/radius 600</code> (100–3000 m)."
+            f"📏 Radio actual: <b>{prefs.radius_m} m</b>. Uso: <code>/radius 150</code> (30–3000 m)."
             if prefs.language == "es"
-            else f"📏 Current radius: <b>{prefs.radius_m} m</b>. Usage: <code>/radius 600</code> (100–3000 m)."
+            else f"📏 Current radius: <b>{prefs.radius_m} m</b>. Usage: <code>/radius 150</code> (30–3000 m)."
         )
         await update.message.reply_text(msg, parse_mode=ParseMode.HTML)
         return
@@ -306,11 +348,11 @@ async def cmd_radius(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     except ValueError:
         value = -1
 
-    if not 100 <= value <= 3000:
+    if not 30 <= value <= 3000:
         msg = (
-            "⚠️ Ingresá un valor entre <b>100</b> y <b>3000</b> metros."
+            "⚠️ Ingresá un valor entre <b>30</b> y <b>3000</b> metros."
             if prefs.language == "es"
-            else "⚠️ Enter a radius between <b>100</b> and <b>3000</b> meters."
+            else "⚠️ Enter a radius between <b>30</b> and <b>3000</b> meters."
         )
         await update.message.reply_text(msg, parse_mode=ParseMode.HTML)
         return
@@ -350,7 +392,7 @@ async def cmd_explore(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         query,
         lang=prefs.language,
         radius_m=prefs.radius_m,
-        generate_audio=prefs.audio_enabled,
+        generate_audio=False,
         session_id=session["session_id"],
     )
     if discovery is None:
@@ -362,7 +404,14 @@ async def cmd_explore(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await update.message.reply_text(not_found, parse_mode=ParseMode.HTML)
         return
 
-    await _deliver_discovery(context.bot, chat_id, discovery, engine, prefs.language)
+    await _deliver_discovery(
+        context.bot,
+        chat_id,
+        discovery,
+        engine,
+        prefs.language,
+        send_audio=(prefs.audio_mode == "always" and bool(discovery.pois)),
+    )
 
 
 async def cmd_nearby(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -394,10 +443,17 @@ async def cmd_nearby(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         coords,
         lang=prefs.language,
         radius_m=prefs.radius_m,
-        generate_audio=prefs.audio_enabled,
+        generate_audio=False,
         session_id=session["session_id"],
     )
-    await _deliver_discovery(context.bot, chat_id, discovery, engine, prefs.language)
+    await _deliver_discovery(
+        context.bot,
+        chat_id,
+        discovery,
+        engine,
+        prefs.language,
+        send_audio=(prefs.audio_mode == "always" and bool(discovery.pois)),
+    )
 
 
 async def cmd_map(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -452,13 +508,12 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             pois_count = len(snapshot.seen_pois)
             session_label = snapshot.session_id
 
-    audio_label = "ON" if prefs.audio_enabled else "OFF"
     if prefs.language == "es":
         text = (
             "📊 <b>Estado de Sightseeing</b>\n"
             f"• Idioma: <b>{prefs.language.upper()}</b>\n"
-            f"• Radio: <b>{prefs.radius_m} m</b>\n"
-            f"• Audio guía: <b>{audio_label}</b> ({engine.settings.tts_engine})\n"
+            f"• Radio visual: <b>{prefs.radius_m} m</b>\n"
+            f"• Audio guía: <b>{prefs.audio_mode}</b> ({engine.settings.tts_engine})\n"
             f"• Sesión activa: <code>{html.escape(session_label)}</code>\n"
             f"• Puntos GPS registrados: <b>{points_count}</b>\n"
             f"• Monumentos descubiertos: <b>{pois_count}</b>"
@@ -467,8 +522,8 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         text = (
             "📊 <b>Sightseeing Status</b>\n"
             f"• Language: <b>{prefs.language.upper()}</b>\n"
-            f"• Radius: <b>{prefs.radius_m} m</b>\n"
-            f"• Audio guide: <b>{audio_label}</b> ({engine.settings.tts_engine})\n"
+            f"• Line-of-sight radius: <b>{prefs.radius_m} m</b>\n"
+            f"• Audio guide: <b>{prefs.audio_mode}</b> ({engine.settings.tts_engine})\n"
             f"• Active session: <code>{html.escape(session_label)}</code>\n"
             f"• Tracked GPS points: <b>{points_count}</b>\n"
             f"• Landmarks discovered: <b>{pois_count}</b>"
@@ -525,8 +580,10 @@ async def on_location(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         coords=coords,
         is_live_session=is_live,
         is_initial=True,
+        generate_audio=False,
     )
     if outcome.should_notify and outcome.discovery:
+        should_send_audio = prefs.audio_mode == "always" and bool(outcome.discovery.pois)
         await _deliver_discovery(
             context.bot,
             chat_id,
@@ -534,6 +591,8 @@ async def on_location(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             engine,
             prefs.language,
             live_badge=is_live,
+            send_audio=should_send_audio,
+            live_walking_hint=(is_live and prefs.audio_mode == "walking"),
         )
 
 
@@ -560,8 +619,12 @@ async def on_edited_location(update: Update, context: ContextTypes.DEFAULT_TYPE)
         coords=coords,
         is_live_session=True,
         is_initial=False,
+        generate_audio=False,
     )
     if outcome.should_notify and outcome.discovery:
+        should_send_audio = (
+            prefs.audio_mode in ("walking", "always") and bool(outcome.discovery.pois)
+        )
         await _deliver_discovery(
             context.bot,
             chat_id,
@@ -569,19 +632,16 @@ async def on_edited_location(update: Update, context: ContextTypes.DEFAULT_TYPE)
             engine,
             prefs.language,
             live_badge=True,
+            send_audio=should_send_audio,
         )
 
 
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle inline button taps requesting a deep-dive story on a specific landmark."""
+    """Handle inline button taps for on-demand audio or specific landmark stories."""
     query = update.callback_query
     if not query or not query.data or not update.effective_chat:
         return
     await query.answer()
-
-    if not query.data.startswith("p|"):
-        return
-    poi_key = query.data[2:]
 
     engine = _get_engine(context)
     chat_id = update.effective_chat.id
@@ -590,17 +650,32 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if session is None:
         return
 
+    if query.data == "a|latest":
+        await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.RECORD_VOICE)
+        latest = await engine.synthesize_session_latest_audio(
+            session["session_id"],
+            lang=prefs.language,
+        )
+        if latest is not None:
+            headline, audio = latest
+            await _send_voice_note(context.bot, chat_id, audio, f"🎧 {headline}")
+        return
+
+    if not query.data.startswith("p|"):
+        return
+    poi_key = query.data[2:]
+
     await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
     result = await engine.narrate_poi_from_session(
         session["session_id"],
         poi_key,
         lang=prefs.language,
-        generate_audio=prefs.audio_enabled,
+        generate_audio=False,
     )
     if result is None:
         return
 
-    poi, narration, audio = result
+    poi, narration, _ = result
     lines = [
         f"🏛️ <b>{html.escape(poi.name)}</b>",
         "",
@@ -616,8 +691,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         parse_mode=ParseMode.HTML,
         disable_web_page_preview=True,
     )
-    if audio:
-        await _send_voice_note(context.bot, chat_id, audio, f"🎧 {poi.name}")
+    if prefs.audio_mode != "off" and narration.audio_script:
+        await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.RECORD_VOICE)
+        audio = await engine.tts.synthesize(narration.audio_script, lang=prefs.language)
+        if audio:
+            await _send_voice_note(context.bot, chat_id, audio, f"🎧 {poi.name}")
 
 
 def register_handlers(application: Application, engine: TourismEngine) -> None:
@@ -652,9 +730,9 @@ async def configure_bot_commands(application: Application) -> None:
         BotCommand("explore", "Explore any city or landmark by name"),
         BotCommand("nearby", "Re-check landmarks around your last location"),
         BotCommand("map", "Open live interactive walking map"),
-        BotCommand("audio", "Toggle voice note audio guide (on/off)"),
+        BotCommand("audio", "Audio mode: walking (auto while moving), always, or off"),
         BotCommand("lang", "Switch narration language (es/en)"),
-        BotCommand("radius", "Set discovery radius in meters (100-3000)"),
+        BotCommand("radius", "Set line-of-sight radius in meters (30-3000)"),
         BotCommand("status", "Show active session & discovery stats"),
         BotCommand("reset", "Reset seen landmarks for this session"),
         BotCommand("help", "Show command help"),

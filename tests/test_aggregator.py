@@ -94,7 +94,8 @@ async def test_aggregator_merges_wikipedia_and_overpass_with_fallback() -> None:
             ]
         )
 
-        # First Overpass mirror times out (504), second mirror succeeds.
+        # First two Overpass mirrors fail (504), third mirror succeeds.
+        mock.post("https://overpass.openstreetmap.fr/api/interpreter").mock(return_value=httpx.Response(504))
         mock.post("https://overpass-api.de/api/interpreter").mock(return_value=httpx.Response(504))
         mock.post("https://overpass.kumi.systems/api/interpreter").mock(
             return_value=httpx.Response(
@@ -157,3 +158,169 @@ async def test_aggregator_merges_wikipedia_and_overpass_with_fallback() -> None:
     # Pirámide de Mayo came solely from Overpass
     assert "Pirámide de Mayo" in by_name
     assert by_name["Pirámide de Mayo"].osm_id == "node/9002"
+
+
+@pytest.mark.asyncio
+async def test_aggregator_strict_radius_macro_exclusion_and_osm_wiki_enrichment() -> None:
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get("https://nominatim.openstreetmap.org/reverse").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "display_name": "Sarmiento, Ciudad de Mendoza, Mendoza, Argentina",
+                    "address": {"road": "Sarmiento", "city": "Ciudad de Mendoza", "country": "Argentina"},
+                },
+            )
+        )
+
+        mock.get("https://es.wikipedia.org/w/api.php").mock(
+            side_effect=[
+                # 1. GeoSearch returns macro city pages + a distant theatre outside 120 m
+                httpx.Response(
+                    200,
+                    json={
+                        "query": {
+                            "geosearch": [
+                                {"pageid": 10, "title": "Mendoza (Argentina)", "lat": -32.8901, "lon": -68.8424},
+                                {"pageid": 11, "title": "Gran Mendoza", "lat": -32.8901, "lon": -68.8424},
+                                {"pageid": 12, "title": "Teatro Independencia", "lat": -32.8935, "lon": -68.8450},
+                            ]
+                        }
+                    },
+                ),
+                # 2. Batch page details for GeoSearch
+                httpx.Response(
+                    200,
+                    json={
+                        "query": {
+                            "pages": [
+                                {"pageid": 10, "title": "Mendoza (Argentina)", "extract": "Ciudad capital de Mendoza."},
+                                {"pageid": 11, "title": "Gran Mendoza", "extract": "Aglomerado urbano."},
+                                {"pageid": 12, "title": "Teatro Independencia", "extract": "Teatro histórico."},
+                            ]
+                        }
+                    },
+                ),
+                # 3. English fallback ignored or empty, wait: len == 3 so no en fallback!
+                # 3. Title batch fetch for OSM wikipedia tag enrichment
+                httpx.Response(
+                    200,
+                    json={
+                        "query": {
+                            "pages": [
+                                {
+                                    "pageid": 280781,
+                                    "title": "Plaza Independencia (Mendoza)",
+                                    "extract": "La Plaza Independencia es el principal espacio verde de la ciudad de Mendoza.",
+                                    "fullurl": "https://es.wikipedia.org/wiki/Plaza_Independencia_(Mendoza)",
+                                }
+                            ]
+                        }
+                    },
+                ),
+            ]
+        )
+
+        mock.post("https://overpass.openstreetmap.fr/api/interpreter").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "elements": [
+                        {
+                            "type": "way",
+                            "id": 777,
+                            "center": {"lat": -32.8903, "lon": -68.8431},
+                            "tags": {
+                                "name": "Plaza Independencia",
+                                "leisure": "park",
+                                "wikipedia": "es:Plaza Independencia (Mendoza)",
+                            },
+                        }
+                    ]
+                },
+            )
+        )
+
+        async with httpx.AsyncClient() as client:
+            nominatim = NominatimService(client, min_interval_sec=0.0)
+            wikipedia = WikipediaService(client)
+            overpass = OverpassService(client)
+            aggregator = GeoAggregator(nominatim, wikipedia, overpass)
+
+            coords = Coordinates(latitude=-32.890124, longitude=-68.842349)
+            _, pois = await aggregator.discover(coords, lang="es", radius_m=120)
+
+    assert len(pois) == 1
+    assert pois[0].name == "Plaza Independencia"
+    assert pois[0].distance_m <= 120.0
+    assert "principal espacio verde" in pois[0].summary
+    assert pois[0].source_url == "https://es.wikipedia.org/wiki/Plaza_Independencia_(Mendoza)"
+
+
+@pytest.mark.asyncio
+async def test_aggregator_edge_fallback_when_overpass_down_and_tight_radius_empty() -> None:
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get("https://nominatim.openstreetmap.org/reverse").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "display_name": "Sarmiento, Ciudad de Mendoza, Mendoza, Argentina",
+                    "address": {"road": "Sarmiento", "city": "Ciudad de Mendoza", "country": "Argentina"},
+                },
+            )
+        )
+
+        # Primary 150m pass has 0 hits on es & en; fallback 260m pass finds Mendoza (macro) + Plaza Independencia (237m)
+        mock.get("https://es.wikipedia.org/w/api.php").mock(
+            side_effect=[
+                httpx.Response(200, json={"query": {"geosearch": []}}),
+                httpx.Response(
+                    200,
+                    json={
+                        "query": {
+                            "geosearch": [
+                                {"pageid": 10, "title": "Mendoza (Argentina)", "lat": -32.8901, "lon": -68.8424},
+                                {"pageid": 280781, "title": "Plaza Independencia (Mendoza)", "lat": -32.8901, "lon": -68.8449},
+                            ]
+                        }
+                    },
+                ),
+                httpx.Response(
+                    200,
+                    json={
+                        "query": {
+                            "pages": [
+                                {"pageid": 10, "title": "Mendoza (Argentina)", "extract": "Capital provincial."},
+                                {
+                                    "pageid": 280781,
+                                    "title": "Plaza Independencia (Mendoza)",
+                                    "extract": "La Plaza Independencia es la plaza mayor de Mendoza.",
+                                    "fullurl": "https://es.wikipedia.org/wiki/Plaza_Independencia_(Mendoza)",
+                                },
+                            ]
+                        }
+                    },
+                ),
+            ]
+        )
+        mock.get("https://en.wikipedia.org/w/api.php").mock(
+            return_value=httpx.Response(200, json={"query": {"geosearch": []}})
+        )
+
+        # All Overpass mirrors fail quickly
+        mock.post("https://overpass.openstreetmap.fr/api/interpreter").mock(return_value=httpx.Response(504))
+        mock.post("https://overpass-api.de/api/interpreter").mock(return_value=httpx.Response(502))
+        mock.post("https://overpass.kumi.systems/api/interpreter").mock(return_value=httpx.Response(200, text="<html></html>"))
+
+        async with httpx.AsyncClient() as client:
+            nominatim = NominatimService(client, min_interval_sec=0.0)
+            wikipedia = WikipediaService(client)
+            overpass = OverpassService(client)
+            aggregator = GeoAggregator(nominatim, wikipedia, overpass)
+
+            coords = Coordinates(latitude=-32.890124, longitude=-68.842349)
+            _, pois = await aggregator.discover(coords, lang="es", radius_m=150)
+
+    assert len(pois) == 1
+    assert pois[0].name == "Plaza Independencia (Mendoza)"
+    assert 200.0 <= pois[0].distance_m <= 260.0

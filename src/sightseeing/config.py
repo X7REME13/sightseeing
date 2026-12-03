@@ -35,10 +35,11 @@ class Settings(BaseSettings):
     port: int = Field(default=8000, ge=1, le=65535)
 
     default_language: Literal["es", "en"] = "es"
-    default_radius_m: int = Field(default=400, ge=100, le=3000)
-    min_move_distance_m: float = Field(default=40.0, ge=5.0, le=1000.0)
+    default_radius_m: int = Field(default=150, ge=30, le=3000)
+    default_audio_mode: Literal["walking", "always", "off"] = "walking"
+    min_move_distance_m: float = Field(default=25.0, ge=5.0, le=1000.0)
     max_gps_accuracy_m: float = Field(default=80.0, ge=10.0, le=1000.0)
-    narration_cooldown_sec: int = Field(default=45, ge=0, le=3600)
+    narration_cooldown_sec: int = Field(default=20, ge=0, le=3600)
 
     data_dir: Path = Path("data")
     log_level: str = "INFO"

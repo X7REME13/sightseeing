@@ -279,6 +279,14 @@ body {
   color: var(--ink-primary);
 }
 
+.narration-actions {
+  margin-block-start: 0.65rem;
+}
+
+.narration-actions:has([hidden]) {
+  display: none;
+}
+
 .audio-wrapper {
   margin-block-start: 0.85rem;
   padding-block-start: 0.75rem;

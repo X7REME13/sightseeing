@@ -52,6 +52,7 @@ async def test_fastapi_endpoints_end_to_end_mocked(tmp_settings: Settings) -> No
                 },
             )
         )
+        mock.post("https://overpass.openstreetmap.fr/api/interpreter").mock(return_value=httpx.Response(200, json={"elements": []}))
         mock.post("https://overpass-api.de/api/interpreter").mock(return_value=httpx.Response(200, json={"elements": []}))
 
         async with app.router.lifespan_context(app):
@@ -84,20 +85,31 @@ async def test_fastapi_endpoints_end_to_end_mocked(tmp_settings: Settings) -> No
                 assert health.status_code == 200
                 assert health.json()["status"] == "ok"
 
-                # 2. Create session
-                sess_resp = await client.post("/api/sessions", json={"language": "es", "radius_m": 500})
+                fav = await client.get("/favicon.ico")
+                assert fav.status_code == 204
+
+                # 2. Create session (supporting tight 80m radius)
+                sess_resp = await client.post("/api/sessions", json={"language": "es", "radius_m": 450})
                 assert sess_resp.status_code == 200
                 session_id = sess_resp.json()["session_id"]
+
+                tight_sess = await client.post("/api/sessions", json={"language": "es", "radius_m": 80})
+                assert tight_sess.status_code == 200
 
                 # 3. Explore place
                 exp_resp = await client.post(
                     "/api/explore",
-                    json={"query": "Plaza de Mayo", "session_id": session_id, "audio": True},
+                    json={"query": "Plaza de Mayo", "session_id": session_id, "audio": False},
                 )
                 assert exp_resp.status_code == 200
                 exp_data = exp_resp.json()
                 assert len(exp_data["pois"]) == 3
-                assert exp_data["audio_url"] == f"/api/audio/{audio_id}"
+                assert exp_data["audio_url"] is None
+
+                # 3b. On-demand session audio endpoint
+                audio_post = await client.post(f"/api/sessions/{session_id}/audio")
+                assert audio_post.status_code == 200
+                assert audio_post.json()["audio_url"] == f"/api/audio/{audio_id}"
 
                 # 4. Audio retrieval & path traversal defense
                 mp3_resp = await client.get(f"/api/audio/{audio_id}")

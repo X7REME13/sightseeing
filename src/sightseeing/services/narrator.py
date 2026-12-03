@@ -83,7 +83,7 @@ class GeminiNarrator:
         location_label = _format_location_label(place, lang)
 
         fact_blocks: list[str] = []
-        for idx, poi in enumerate(pois[:4], start=1):
+        for idx, poi in enumerate(pois[:3], start=1):
             meta_parts: list[str] = [
                 f"distance={round(poi.distance_m)}m",
                 f"walk={poi.walking_minutes}min",
@@ -97,7 +97,7 @@ class GeminiNarrator:
                 meta_parts.append(f"architect={poi.architect}")
             if poi.heritage:
                 meta_parts.append(f"heritage={poi.heritage}")
-            facts = _trim_sentences(poi.summary, 850) if poi.summary else "Historic OpenStreetMap landmark."
+            facts = _trim_sentences(poi.summary, 650) if poi.summary else "Visible OpenStreetMap landmark."
             fact_blocks.append(
                 f"{idx}. {poi.name} [{poi.category}] ({'; '.join(meta_parts)})\n"
                 f"   Verified facts: {facts}"
@@ -106,7 +106,7 @@ class GeminiNarrator:
         mode_hint = (
             "Focus deeply on this single selected landmark."
             if focus_single
-            else "Highlight the 1-3 most historically compelling nearby stops and mention where they are relative to the walker."
+            else "Highlight ONLY the 1-2 closest visible landmarks within sight and point out where they are right now."
         )
 
         return (
@@ -115,8 +115,8 @@ class GeminiNarrator:
             "GROUNDING RULES (CRITICAL):\n"
             "- Use ONLY historical dates, names, architects, and facts present in the verified facts below.\n"
             "- Do NOT invent dates, historical figures, anecdotes, or architectural details.\n"
-            "- Mention walking distances and directions naturally when helpful.\n"
-            "- For audio_script: write warm, conversational spoken sentences with NO markdown, NO bullet points, NO emojis, and NO URLs.\n"
+            "- Mention walking distances and directions naturally so the traveler can spot each place visually.\n"
+            "- For audio_script: write warm, concise spoken sentences (20-35 seconds) with NO markdown, NO bullet points, NO emojis, and NO URLs.\n"
             f"- {mode_hint}\n\n"
             "VERIFIED LANDMARKS:\n"
             + "\n".join(fact_blocks)
@@ -133,37 +133,36 @@ class GeminiNarrator:
         if not pois:
             if lang == "es":
                 msg = (
-                    f"Estás en {location_label}, pero no encontré monumentos ni sitios históricos "
-                    "documentados dentro del radio actual. Probá ampliar el radio con /radius 800 o "
-                    "seguir caminando."
+                    f"Estás en {location_label}, pero no encontré lugares históricos a la vista "
+                    "dentro del radio actual. Seguí caminando o ampliá el radio con /radius 250."
                 )
                 return NarrationResult(
-                    headline=f"Sin hitos históricos cerca de {location_label}",
+                    headline=f"Sin hitos a la vista en {location_label}",
                     chat_summary=msg,
                     audio_script=msg,
                     provider="grounded-fallback",
                     featured_pois=[],
                 )
             msg = (
-                f"You are near {location_label}, but no documented historic landmarks were found "
-                "within your current radius. Try expanding it with /radius 800 or keep walking."
+                f"You are near {location_label}, but no documented historic landmarks are within "
+                "sight in your current radius. Keep walking or expand it with /radius 250."
             )
             return NarrationResult(
-                headline=f"No historic landmarks near {location_label}",
+                headline=f"No landmarks in sight near {location_label}",
                 chat_summary=msg,
                 audio_script=msg,
                 provider="grounded-fallback",
                 featured_pois=[],
             )
 
-        featured = pois[:3]
+        featured = pois[:2]
         featured_names = [poi.name for poi in featured]
         lead = featured[0]
 
         if lang == "es":
-            headline = f"Historia cerca de {location_label}" if len(featured) > 1 else lead.name
-            chat_lines = [f"📍 Cerca de {location_label}:"]
-            spoken_parts = [f"Estás cerca de {location_label}."]
+            headline = f"A la vista en {location_label}" if len(featured) > 1 else lead.name
+            chat_lines = [f"👀 A la vista cerca de {location_label}:"]
+            spoken_parts = [f"A la vista, cerca de {location_label}:"]
             for poi in featured:
                 direction = poi.relative_direction or f"hacia el {poi.cardinal_direction}"
                 meta_bits = []
@@ -173,15 +172,15 @@ class GeminiNarrator:
                     meta_bits.append(f"obra de {poi.architect}")
                 meta_text = f" ({', '.join(meta_bits)})" if meta_bits else ""
                 excerpt = (
-                    _trim_sentences(poi.summary, 280)
+                    _trim_sentences(poi.summary, 200)
                     if poi.summary
-                    else f"Sitio catalogado como {poi.category}."
+                    else f"Lugar catalogado como {poi.category}."
                 )
                 chat_lines.append(
                     f"• {poi.name}{meta_text} — a {round(poi.distance_m)} m ({direction}): {excerpt}"
                 )
                 spoken_parts.append(
-                    f"A {round(poi.distance_m)} metros, {direction}, se encuentra {poi.name}{meta_text}. {excerpt}"
+                    f"A {round(poi.distance_m)} metros, {direction}, está {poi.name}{meta_text}. {excerpt}"
                 )
             return NarrationResult(
                 headline=headline,
@@ -191,9 +190,9 @@ class GeminiNarrator:
                 featured_pois=featured_names,
             )
 
-        headline = f"History near {location_label}" if len(featured) > 1 else lead.name
-        chat_lines = [f"📍 Near {location_label}:"]
-        spoken_parts = [f"You are near {location_label}."]
+        headline = f"In sight near {location_label}" if len(featured) > 1 else lead.name
+        chat_lines = [f"👀 Within sight near {location_label}:"]
+        spoken_parts = [f"Within sight near {location_label}:"]
         for poi in featured:
             direction = poi.relative_direction or f"to the {poi.cardinal_direction}"
             meta_bits = []
@@ -203,7 +202,7 @@ class GeminiNarrator:
                 meta_bits.append(f"by {poi.architect}")
             meta_text = f" ({', '.join(meta_bits)})" if meta_bits else ""
             excerpt = (
-                _trim_sentences(poi.summary, 280)
+                _trim_sentences(poi.summary, 200)
                 if poi.summary
                 else f"Cataloged as a {poi.category}."
             )

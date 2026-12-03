@@ -20,7 +20,7 @@
   const state = {
     sessionId: new URLSearchParams(window.location.search).get("session"),
     language: "es",
-    radiusM: 400,
+    radiusM: 150,
     audioEnabled: true,
     watchId: null,
     eventSource: null,
@@ -47,6 +47,7 @@
     providerPill: document.getElementById("provider-pill"),
     placeSubtitle: document.getElementById("place-subtitle"),
     narrationBody: document.getElementById("narration-body"),
+    listenAudioBtn: document.getElementById("listen-audio-btn"),
     audioWrapper: document.getElementById("audio-wrapper"),
     guideAudio: document.getElementById("guide-audio"),
     poiCount: document.getElementById("poi-count"),
@@ -147,9 +148,11 @@
     if (audioUrl) {
       els.guideAudio.src = audioUrl;
       els.audioWrapper.hidden = false;
+      els.listenAudioBtn.hidden = true;
     } else {
       els.audioWrapper.hidden = true;
       els.guideAudio.removeAttribute("src");
+      els.listenAudioBtn.hidden = !(state.sessionId && narration.chat_summary);
     }
   }
 
@@ -301,6 +304,15 @@
       setStatus("Narrated", "live", `Updated with ${data.pois ? data.pois.length : 0} landmarks`);
     });
 
+    es.addEventListener("audio_ready", (evt) => {
+      const data = JSON.parse(evt.data);
+      if (data.audio_url) {
+        els.guideAudio.src = data.audio_url;
+        els.audioWrapper.hidden = false;
+        els.listenAudioBtn.hidden = true;
+      }
+    });
+
     es.addEventListener("session_reset", () => {
       setStatus("Reset", "neutral", "Seen landmarks cleared for this walking session.");
     });
@@ -319,7 +331,7 @@
     }
     const snap = await resp.json();
     state.language = snap.language || "es";
-    state.radiusM = snap.radius_m || 400;
+    state.radiusM = snap.radius_m || 150;
     els.settingLanguage.value = state.language;
     els.settingRadius.value = String(state.radiusM);
     els.radiusReadout.textContent = `${state.radiusM} m`;
@@ -364,7 +376,7 @@
           longitude: lon,
           language: state.language,
           radius_m: state.radiusM,
-          audio: state.audioEnabled,
+          audio: false,
           session_id: sessionId,
         }),
       });
@@ -390,7 +402,7 @@
           query,
           language: state.language,
           radius_m: state.radiusM,
-          audio: state.audioEnabled,
+          audio: false,
           session_id: sessionId,
         }),
       });
@@ -419,7 +431,7 @@
         accuracy_m: accuracyM,
         heading,
         is_initial: isInitial,
-        audio: state.audioEnabled,
+        audio: !isInitial && state.audioEnabled,
         language: state.language,
         radius_m: state.radiusM,
       }),
@@ -493,7 +505,11 @@
         firstFix = false;
       },
       (err) => {
-        setStatus("GPS Error", "neutral", `${err.message} (HTTPS required outside localhost).`);
+        setStatus(
+          "GPS Error",
+          "neutral",
+          `${err.message} Browser GPS requires HTTPS on non-localhost URLs (enable Tailscale HTTPS or use Telegram Share Live Location).`
+        );
       },
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
     );
@@ -521,6 +537,32 @@
   }
 
   function bindEvents() {
+    els.listenAudioBtn.addEventListener("click", async () => {
+      if (!state.sessionId) return;
+      els.listenAudioBtn.disabled = true;
+      setStatus("Synthesizing", "neutral", "Generating voice guide audio...");
+      try {
+        const resp = await fetch(
+          `/api/sessions/${encodeURIComponent(state.sessionId)}/audio?lang=${encodeURIComponent(
+            state.language
+          )}`,
+          { method: "POST" }
+        );
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        if (data.audio_url) {
+          els.guideAudio.src = data.audio_url;
+          els.audioWrapper.hidden = false;
+          els.listenAudioBtn.hidden = true;
+        }
+        setStatus("Audio Ready", "live", "Audio guide ready.");
+      } catch (err) {
+        setStatus("Error", "neutral", `Audio generation failed: ${err.message}`);
+      } finally {
+        els.listenAudioBtn.disabled = false;
+      }
+    });
+
     els.exploreForm.addEventListener("submit", async (evt) => {
       evt.preventDefault();
       const query = els.exploreInput.value.trim();
@@ -594,7 +636,7 @@
       const health = await fetch("/api/health").then((r) => r.json());
       if (!state.sessionId) {
         state.language = health.default_language || "es";
-        state.radiusM = health.default_radius_m || 400;
+        state.radiusM = health.default_radius_m || 150;
         els.settingLanguage.value = state.language;
         els.settingRadius.value = String(state.radiusM);
         els.radiusReadout.textContent = `${state.radiusM} m`;

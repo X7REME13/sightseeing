@@ -49,7 +49,7 @@ class WikipediaService:
         limit: int,
     ) -> list[WikipediaCandidate]:
         api_url = f"https://{lang}.wikipedia.org/w/api.php"
-        clamped_radius = max(50, min(10_000, int(radius_m)))
+        clamped_radius = max(30, min(10_000, int(radius_m)))
         headers = {"User-Agent": self._user_agent, "Accept": "application/json"}
 
         try:
@@ -159,3 +159,76 @@ class WikipediaService:
                     seen_titles.add(item.title.lower())
 
         return results
+
+    async def fetch_summaries_by_titles(
+        self,
+        titles_by_lang: dict[str, list[str]],
+    ) -> dict[str, tuple[str, str | None, str | None]]:
+        """Batch-fetch `(summary, fullurl, image_url)` keyed by `'lang:Title'` for OSM tags."""
+        enriched: dict[str, tuple[str, str | None, str | None]] = {}
+        headers = {"User-Agent": self._user_agent, "Accept": "application/json"}
+
+        for lang, raw_titles in titles_by_lang.items():
+            titles = [t.strip() for t in dict.fromkeys(raw_titles) if t.strip()]
+            if not titles:
+                continue
+            api_url = f"https://{lang}.wikipedia.org/w/api.php"
+            try:
+                resp = await self._client.get(
+                    api_url,
+                    params={
+                        "action": "query",
+                        "titles": "|".join(titles[:20]),
+                        "redirects": 1,
+                        "prop": "extracts|pageimages|info",
+                        "exintro": 1,
+                        "explaintext": 1,
+                        "exchars": 900,
+                        "inprop": "url",
+                        "piprop": "thumbnail",
+                        "pithumbsize": 640,
+                        "format": "json",
+                        "formatversion": 2,
+                    },
+                    headers=headers,
+                    timeout=8.0,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            except Exception as exc:
+                logger.warning("Wikipedia title batch fetch (%s) failed: %s", lang, exc)
+                continue
+
+            query_block = data.get("query") or {}
+            redirect_map = {
+                str(r["from"]): str(r["to"])
+                for r in (query_block.get("redirects") or [])
+                if isinstance(r, dict) and r.get("from") and r.get("to")
+            }
+            norm_map = {
+                str(n["from"]): str(n["to"])
+                for n in (query_block.get("normalized") or [])
+                if isinstance(n, dict) and n.get("from") and n.get("to")
+            }
+            pages_by_title = {
+                str(page.get("title")): page
+                for page in (query_block.get("pages") or [])
+                if isinstance(page, dict) and page.get("title") and not page.get("missing")
+            }
+
+            for orig_title in titles:
+                canonical = orig_title.replace("_", " ")
+                canonical = norm_map.get(canonical, canonical)
+                canonical = redirect_map.get(canonical, canonical)
+                page = pages_by_title.get(canonical)
+                if not page:
+                    continue
+                extract = str(page.get("extract") or "").strip()
+                if not extract:
+                    continue
+                thumb = page.get("thumbnail")
+                image_url = thumb.get("source") if isinstance(thumb, dict) else None
+                fullurl = page.get("fullurl")
+                enriched[f"{lang}:{orig_title}"] = (extract, fullurl, image_url)
+
+        return enriched

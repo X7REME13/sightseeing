@@ -82,3 +82,9 @@ async def test_breadcrumbs_pois_and_reset(db: Database) -> None:
     cleared = await db.reset_session_pois(session_id)
     assert cleared == 1
     assert await db.get_seen_poi_keys(session_id) == set()
+
+    await db.save_last_narration(session_id, "Casa Rosada", "Frente a vos está la Casa Rosada.")
+    row = await db.get_session(session_id)
+    assert row is not None
+    assert row["last_headline"] == "Casa Rosada"
+    assert "Casa Rosada" in row["last_audio_script"]

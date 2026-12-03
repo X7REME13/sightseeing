@@ -81,6 +81,11 @@
           <div id="narration-body" class="narration-body">
             Select a point on the map or launch the Walk Simulator to hear grounded historical context and audio narration.
           </div>
+          <div class="narration-actions">
+            <button id="listen-audio-btn" type="button" class="btn btn-secondary" hidden>
+              Listen Audio
+            </button>
+          </div>
           <div id="audio-wrapper" class="audio-wrapper" hidden>
             <audio id="guide-audio" controls preload="metadata"></audio>
           </div>
@@ -119,12 +124,12 @@
           </select>
         </label>
         <label class="field">
-          <span>Discovery Radius (<strong id="radius-readout">400 m</strong>)</span>
-          <input id="setting-radius" type="range" min="150" max="1500" step="50" value="400">
+          <span>Line-of-Sight Radius (<strong id="radius-readout">150 m</strong>)</span>
+          <input id="setting-radius" type="range" min="30" max="1000" step="10" value="150">
         </label>
         <label class="field-check">
           <input id="setting-audio" type="checkbox" checked>
-          <span>Generate Google TTS audio guide automatically</span>
+          <span>Auto-generate Google TTS audio while walking</span>
         </label>
       </div>
       <div class="dialog-footer">

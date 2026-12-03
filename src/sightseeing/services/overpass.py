@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -13,6 +14,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_USER_AGENT = "Sightseeing/0.1 (+https://github.com/X7REME13/sightseeing)"
 
 DEFAULT_OVERPASS_MIRRORS = (
+    "https://overpass.openstreetmap.fr/api/interpreter",
     "https://overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
 )
@@ -42,7 +44,7 @@ class OverpassService:
         client: httpx.AsyncClient,
         *,
         mirrors: tuple[str, ...] = DEFAULT_OVERPASS_MIRRORS,
-        timeout_sec: float = 8.0,
+        timeout_sec: float = 4.0,
     ) -> None:
         self._client = client
         self._mirrors = mirrors
@@ -50,16 +52,16 @@ class OverpassService:
 
     @staticmethod
     def _build_query(lat: float, lon: float, radius_m: int) -> str:
-        r = max(50, min(3000, int(radius_m)))
+        r = max(30, min(3000, int(radius_m)))
         return (
-            "[out:json][timeout:8];("
-            f"node(around:{r},{lat:.6f},{lon:.6f})[historic];"
-            f"way(around:{r},{lat:.6f},{lon:.6f})[historic];"
-            f"node(around:{r},{lat:.6f},{lon:.6f})[heritage];"
-            f"way(around:{r},{lat:.6f},{lon:.6f})[heritage];"
-            f'node(around:{r},{lat:.6f},{lon:.6f})["tourism"~"museum|attraction|artwork|monument|viewpoint"];'
-            f'way(around:{r},{lat:.6f},{lon:.6f})["tourism"~"museum|attraction|monument"];'
-            ");out center tags 20;"
+            "[out:json][timeout:4];("
+            f"nwr(around:{r},{lat:.6f},{lon:.6f})[historic];"
+            f"nwr(around:{r},{lat:.6f},{lon:.6f})[heritage];"
+            f'nwr(around:{r},{lat:.6f},{lon:.6f})["tourism"~"museum|attraction|artwork|monument|viewpoint|gallery"];'
+            f'nwr(around:{r},{lat:.6f},{lon:.6f})["amenity"~"place_of_worship|theatre|arts_centre|fountain|library|townhall"][name];'
+            f'nwr(around:{r},{lat:.6f},{lon:.6f})["place"="square"][name];'
+            f'nwr(around:{r},{lat:.6f},{lon:.6f})["leisure"~"park|garden"][name];'
+            ");out center tags 25;"
         )
 
     @staticmethod
@@ -74,43 +76,85 @@ class OverpassService:
 
     @staticmethod
     def _extract_category(tags: dict[str, Any]) -> str:
+        amenity_map = {
+            "place_of_worship": "church / temple",
+            "theatre": "theatre",
+            "arts_centre": "cultural center",
+            "fountain": "fountain",
+            "library": "library",
+            "townhall": "civic building",
+        }
         for key in ("historic", "tourism", "heritage"):
             value = tags.get(key)
             if isinstance(value, str) and value.strip() and value.lower() != "yes":
                 return value.strip().replace("_", " ")
+        amenity = tags.get("amenity")
+        if isinstance(amenity, str) and amenity in amenity_map:
+            return amenity_map[amenity]
+        if tags.get("place") == "square":
+            return "square / plaza"
+        if tags.get("leisure") in ("park", "garden"):
+            return "plaza / park"
         if "heritage" in tags:
             return "heritage site"
         return "historic site"
+
+    async def _fetch_mirror(self, mirror_url: str, query: str) -> dict[str, Any] | None:
+        try:
+            resp = await self._client.post(
+                mirror_url,
+                data={"data": query},
+                headers={
+                    "User-Agent": DEFAULT_USER_AGENT,
+                    "Accept": "application/json",
+                },
+                timeout=self._timeout_sec,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if isinstance(data, dict) and "elements" in data:
+                return data
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Overpass mirror %s failed: %s", mirror_url, exc)
+        return None
 
     async def search_nearby(
         self,
         lat: float,
         lon: float,
-        radius_m: int = 400,
+        radius_m: int = 150,
         lang: str = "es",
     ) -> list[OverpassCandidate]:
-        """Query OSM Overpass for historic, heritage, and museum nodes/ways."""
+        """Race OSM Overpass mirrors concurrently so slow mirrors never stall discovery."""
         query = self._build_query(lat, lon, radius_m)
         payload: dict[str, Any] | None = None
 
-        for mirror_url in self._mirrors:
-            try:
-                resp = await self._client.post(
-                    mirror_url,
-                    data={"data": query},
-                    headers={
-                        "User-Agent": DEFAULT_USER_AGENT,
-                        "Accept": "application/json",
-                    },
-                    timeout=self._timeout_sec,
+        pending: set[asyncio.Task[dict[str, Any] | None]] = {
+            asyncio.create_task(self._fetch_mirror(mirror_url, query))
+            for mirror_url in self._mirrors
+        }
+        try:
+            while pending:
+                done, pending = await asyncio.wait(
+                    pending, return_when=asyncio.FIRST_COMPLETED
                 )
-                resp.raise_for_status()
-                data = resp.json()
-                if isinstance(data, dict) and "elements" in data:
-                    payload = data
+                for task in done:
+                    try:
+                        result = task.result()
+                    except Exception:
+                        result = None
+                    if result is not None:
+                        payload = result
+                        break
+                if payload is not None:
                     break
-            except Exception as exc:
-                logger.warning("Overpass mirror %s failed: %s", mirror_url, exc)
+        finally:
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
         if not isinstance(payload, dict):
             return []
