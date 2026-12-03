@@ -1,0 +1,612 @@
+(() => {
+  "use strict";
+
+  const SIM_ROUTES = {
+    buenos_aires: [
+      { lat: -34.6083, lon: -58.3721, heading: 90, label: "Plaza de Mayo Center" },
+      { lat: -34.6083, lon: -58.3715, heading: 90, label: "Pirámide de Mayo" },
+      { lat: -34.6081, lon: -58.3704, heading: 85, label: "Casa Rosada Facade" },
+      { lat: -34.6075, lon: -58.3733, heading: 300, label: "Buenos Aires Metropolitan Cathedral" },
+      { lat: -34.6088, lon: -58.3738, heading: 220, label: "Historic Cabildo" },
+    ],
+    rome: [
+      { lat: 41.8902, lon: 12.4922, heading: 295, label: "Colosseum West Gate" },
+      { lat: 41.8898, lon: 12.4906, heading: 280, label: "Arch of Constantine" },
+      { lat: 41.8907, lon: 12.4886, heading: 295, label: "Arch of Titus" },
+      { lat: 41.8925, lon: 12.4853, heading: 305, label: "Roman Forum Heart" },
+    ],
+  };
+
+  const state = {
+    sessionId: new URLSearchParams(window.location.search).get("session"),
+    language: "es",
+    radiusM: 400,
+    audioEnabled: true,
+    watchId: null,
+    eventSource: null,
+    simTimer: null,
+    simIndex: 0,
+    map: null,
+    userMarker: null,
+    accuracyCircle: null,
+    trailLine: null,
+    trailCoords: [],
+    poiLayer: null,
+    currentPois: [],
+  };
+
+  const els = {
+    exploreForm: document.getElementById("explore-form"),
+    exploreInput: document.getElementById("explore-input"),
+    gpsToggleBtn: document.getElementById("gps-toggle-btn"),
+    openSimBtn: document.getElementById("open-sim-btn"),
+    openSettingsBtn: document.getElementById("open-settings-btn"),
+    sessionBadge: document.getElementById("session-badge"),
+    statusText: document.getElementById("status-text"),
+    narrationHeadline: document.getElementById("narration-headline"),
+    providerPill: document.getElementById("provider-pill"),
+    placeSubtitle: document.getElementById("place-subtitle"),
+    narrationBody: document.getElementById("narration-body"),
+    audioWrapper: document.getElementById("audio-wrapper"),
+    guideAudio: document.getElementById("guide-audio"),
+    poiCount: document.getElementById("poi-count"),
+    poiList: document.getElementById("poi-list"),
+    settingsDialog: document.getElementById("settings-dialog"),
+    settingLanguage: document.getElementById("setting-language"),
+    settingRadius: document.getElementById("setting-radius"),
+    radiusReadout: document.getElementById("radius-readout"),
+    settingAudio: document.getElementById("setting-audio"),
+    resetSessionBtn: document.getElementById("reset-session-btn"),
+    simDialog: document.getElementById("sim-dialog"),
+    simRoute: document.getElementById("sim-route"),
+    simStartBtn: document.getElementById("sim-start-btn"),
+    simStepBtn: document.getElementById("sim-step-btn"),
+    simStopBtn: document.getElementById("sim-stop-btn"),
+    simProgress: document.getElementById("sim-progress"),
+  };
+
+  function setStatus(badgeText, badgeKind, message) {
+    els.sessionBadge.textContent = badgeText;
+    els.sessionBadge.className = `pill pill-${badgeKind}`;
+    els.statusText.textContent = message;
+  }
+
+  function initMap() {
+    if (typeof window.L === "undefined") {
+      setStatus("Offline", "neutral", "Map tiles require Leaflet CDN; API controls still work.");
+      return;
+    }
+
+    const map = L.map("map", { zoomControl: true }).setView([-34.6083, -58.3712], 15);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    }).addTo(map);
+
+    state.map = map;
+    state.poiLayer = L.layerGroup().addTo(map);
+    state.trailLine = L.polyline([], {
+      color: "#c25134",
+      weight: 4,
+      opacity: 0.78,
+      dashArray: "6 6",
+    }).addTo(map);
+
+    map.on("click", async (evt) => {
+      const { lat, lng } = evt.latlng;
+      await discoverAt(lat, lng);
+    });
+  }
+
+  function updateUserPosition(lat, lon, accuracyM, recenter = true) {
+    if (!state.map) return;
+
+    const latLng = [lat, lon];
+    if (!state.userMarker) {
+      const icon = L.divIcon({
+        className: "",
+        html: '<div class="user-pulse-marker"></div>',
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+      });
+      state.userMarker = L.marker(latLng, { icon }).addTo(state.map);
+    } else {
+      state.userMarker.setLatLng(latLng);
+    }
+
+    if (accuracyM && accuracyM > 0) {
+      if (!state.accuracyCircle) {
+        state.accuracyCircle = L.circle(latLng, {
+          radius: accuracyM,
+          color: "#1d74e8",
+          weight: 1,
+          fillOpacity: 0.1,
+        }).addTo(state.map);
+      } else {
+        state.accuracyCircle.setLatLng(latLng).setRadius(accuracyM);
+      }
+    }
+
+    state.trailCoords.push(latLng);
+    if (state.trailLine) {
+      state.trailLine.setLatLngs(state.trailCoords);
+    }
+
+    if (recenter) {
+      state.map.setView(latLng, Math.max(state.map.getZoom(), 16), { animate: true });
+    }
+  }
+
+  function renderNarration(narration, place, audioUrl) {
+    if (!narration) return;
+    els.narrationHeadline.textContent = narration.headline || "Historical Guide";
+    els.providerPill.textContent = narration.provider || "grounded";
+    els.placeSubtitle.textContent = place ? place.display_name : "Coordinates pinned";
+    els.narrationBody.textContent = narration.chat_summary || "";
+
+    if (audioUrl) {
+      els.guideAudio.src = audioUrl;
+      els.audioWrapper.hidden = false;
+    } else {
+      els.audioWrapper.hidden = true;
+      els.guideAudio.removeAttribute("src");
+    }
+  }
+
+  function renderPois(pois) {
+    state.currentPois = pois || [];
+    els.poiCount.textContent = String(state.currentPois.length);
+    els.poiList.innerHTML = "";
+
+    if (state.poiLayer) {
+      state.poiLayer.clearLayers();
+    }
+
+    state.currentPois.forEach((poi, index) => {
+      if (state.map && state.poiLayer) {
+        const markerIcon = L.divIcon({
+          className: "",
+          html: `<div class="poi-pin"><span>${index + 1}</span></div>`,
+          iconSize: [28, 28],
+          iconAnchor: [14, 28],
+        });
+        const marker = L.marker([poi.latitude, poi.longitude], { icon: markerIcon }).addTo(
+          state.poiLayer
+        );
+        marker.bindPopup(`<strong>${escapeHtml(poi.name)}</strong><br>${escapeHtml(poi.category)}`);
+      }
+
+      const item = document.createElement("li");
+      item.className = "poi-card";
+
+      const top = document.createElement("div");
+      top.className = "poi-card-top";
+      const title = document.createElement("h3");
+      title.textContent = `${index + 1}. ${poi.name}`;
+      const cat = document.createElement("span");
+      cat.className = "pill pill-gold";
+      cat.textContent = poi.category || "landmark";
+      top.append(title, cat);
+      item.appendChild(top);
+
+      const badges = document.createElement("div");
+      badges.className = "poi-badges";
+      const distVal = typeof poi.distance_m === "number" ? `${Math.round(poi.distance_m)} m` : "";
+      const dirVal = poi.relative_direction || poi.cardinal_direction || "";
+      const metaParts = [distVal, dirVal, poi.start_date ? `Built ${poi.start_date}` : ""].filter(
+        Boolean
+      );
+      badges.textContent = metaParts.join(" · ");
+      if (metaParts.length) item.appendChild(badges);
+
+      if (poi.summary || poi.narrated_summary) {
+        const excerpt = document.createElement("p");
+        excerpt.className = "poi-excerpt";
+        excerpt.textContent = poi.summary || poi.narrated_summary;
+        item.appendChild(excerpt);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "poi-actions";
+
+      const focusBtn = document.createElement("button");
+      focusBtn.type = "button";
+      focusBtn.className = "btn btn-secondary";
+      focusBtn.textContent = "Focus on Map";
+      focusBtn.addEventListener("click", () => {
+        if (state.map) {
+          state.map.setView([poi.latitude, poi.longitude], 17, { animate: true });
+        }
+      });
+      actions.appendChild(focusBtn);
+
+      if (state.sessionId && poi.poi_key) {
+        const narrateBtn = document.createElement("button");
+        narrateBtn.type = "button";
+        narrateBtn.className = "btn btn-primary";
+        narrateBtn.textContent = "Narrate Stop";
+        narrateBtn.addEventListener("click", () => narrateSavedPoi(poi.poi_key));
+        actions.appendChild(narrateBtn);
+      }
+
+      item.appendChild(actions);
+
+      if (poi.source_url) {
+        const details = document.createElement("details");
+        details.className = "poi-details";
+        const summary = document.createElement("summary");
+        summary.textContent = "Verified Source";
+        const p = document.createElement("p");
+        const link = document.createElement("a");
+        link.href = poi.source_url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = poi.source_url;
+        p.appendChild(link);
+        details.append(summary, p);
+        item.appendChild(details);
+      }
+
+      els.poiList.appendChild(item);
+    });
+  }
+
+  function escapeHtml(text) {
+    const div = document.createElement("div");
+    div.textContent = text == null ? "" : String(text);
+    return div.innerHTML;
+  }
+
+  async function ensureSession() {
+    if (state.sessionId) return state.sessionId;
+    const resp = await fetch("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ language: state.language, radius_m: state.radiusM }),
+    });
+    if (!resp.ok) throw new Error("Failed to create session");
+    const data = await resp.json();
+    state.sessionId = data.session_id;
+    const url = new URL(window.location.href);
+    url.searchParams.set("session", state.sessionId);
+    window.history.replaceState({}, "", url.toString());
+    connectStream(state.sessionId);
+    return state.sessionId;
+  }
+
+  function connectStream(sessionId) {
+    if (state.eventSource) {
+      state.eventSource.close();
+      state.eventSource = null;
+    }
+    const es = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/stream`);
+    state.eventSource = es;
+
+    es.addEventListener("connected", () => {
+      setStatus("Live Sync", "live", `Connected to session ${sessionId}`);
+    });
+
+    es.addEventListener("location_update", (evt) => {
+      const data = JSON.parse(evt.data);
+      const coords = data.coordinates;
+      if (coords) {
+        updateUserPosition(coords.latitude, coords.longitude, coords.accuracy_m, true);
+      }
+    });
+
+    es.addEventListener("narration", (evt) => {
+      const data = JSON.parse(evt.data);
+      renderNarration(data.narration, data.place, data.audio_url);
+      renderPois(data.pois || []);
+      setStatus("Narrated", "live", `Updated with ${data.pois ? data.pois.length : 0} landmarks`);
+    });
+
+    es.addEventListener("session_reset", () => {
+      setStatus("Reset", "neutral", "Seen landmarks cleared for this walking session.");
+    });
+
+    es.onerror = () => {
+      setStatus("Reconnecting", "neutral", "Waiting for live stream reconnection...");
+    };
+  }
+
+  async function loadExistingSession(sessionId) {
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
+    if (!resp.ok) {
+      setStatus("Ready", "neutral", "Session expired or missing; click anywhere to explore.");
+      state.sessionId = null;
+      return;
+    }
+    const snap = await resp.json();
+    state.language = snap.language || "es";
+    state.radiusM = snap.radius_m || 400;
+    els.settingLanguage.value = state.language;
+    els.settingRadius.value = String(state.radiusM);
+    els.radiusReadout.textContent = `${state.radiusM} m`;
+
+    if (snap.track_points && snap.track_points.length) {
+      state.trailCoords = snap.track_points.map((pt) => [pt.latitude, pt.longitude]);
+      if (state.trailLine) state.trailLine.setLatLngs(state.trailCoords);
+    }
+    if (snap.current_location) {
+      updateUserPosition(
+        snap.current_location.latitude,
+        snap.current_location.longitude,
+        snap.current_location.accuracy_m,
+        true
+      );
+    }
+    if (snap.seen_pois && snap.seen_pois.length) {
+      renderPois(snap.seen_pois);
+      const latest = snap.seen_pois[0];
+      renderNarration(
+        {
+          headline: latest.name,
+          chat_summary: latest.narrated_summary || latest.summary,
+          provider: "session-history",
+        },
+        snap.place,
+        latest.audio_id ? `/api/audio/${latest.audio_id}` : null
+      );
+    }
+    connectStream(sessionId);
+  }
+
+  async function discoverAt(lat, lon) {
+    setStatus("Searching", "neutral", `Discovering history around ${lat.toFixed(4)}, ${lon.toFixed(4)}...`);
+    try {
+      const sessionId = await ensureSession();
+      const resp = await fetch("/api/discover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          latitude: lat,
+          longitude: lon,
+          language: state.language,
+          radius_m: state.radiusM,
+          audio: state.audioEnabled,
+          session_id: sessionId,
+        }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      updateUserPosition(data.coordinates.latitude, data.coordinates.longitude, null, true);
+      renderNarration(data.narration, data.place, data.audio_url);
+      renderPois(data.pois);
+      setStatus("Ready", "live", `Found ${data.pois.length} historical points nearby.`);
+    } catch (err) {
+      setStatus("Error", "neutral", `Discovery failed: ${err.message}`);
+    }
+  }
+
+  async function explorePlace(query) {
+    setStatus("Locating", "neutral", `Searching for "${query}"...`);
+    try {
+      const sessionId = await ensureSession();
+      const resp = await fetch("/api/explore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query,
+          language: state.language,
+          radius_m: state.radiusM,
+          audio: state.audioEnabled,
+          session_id: sessionId,
+        }),
+      });
+      if (!resp.ok) {
+        const errPayload = await resp.json().catch(() => ({}));
+        throw new Error(errPayload.detail || `HTTP ${resp.status}`);
+      }
+      const data = await resp.json();
+      updateUserPosition(data.coordinates.latitude, data.coordinates.longitude, null, true);
+      renderNarration(data.narration, data.place, data.audio_url);
+      renderPois(data.pois);
+      setStatus("Ready", "live", `Explored ${query} (${data.pois.length} landmarks).`);
+    } catch (err) {
+      setStatus("Not Found", "neutral", err.message);
+    }
+  }
+
+  async function sendLiveStep(lat, lon, accuracyM, heading, isInitial, label = "") {
+    const sessionId = await ensureSession();
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/location`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        latitude: lat,
+        longitude: lon,
+        accuracy_m: accuracyM,
+        heading,
+        is_initial: isInitial,
+        audio: state.audioEnabled,
+        language: state.language,
+        radius_m: state.radiusM,
+      }),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const outcome = await resp.json();
+    updateUserPosition(lat, lon, accuracyM, true);
+
+    if (outcome.should_notify && outcome.discovery) {
+      renderNarration(
+        outcome.discovery.narration,
+        outcome.discovery.place,
+        outcome.discovery.audio_url
+      );
+      renderPois(outcome.discovery.pois);
+      setStatus("New Stop", "live", label || "New historical landmark discovered!");
+    } else {
+      const reason = outcome.skip_reason || "walking";
+      setStatus("Tracking", "live", `${label ? `${label} · ` : ""}Geofence check: ${reason}`);
+    }
+  }
+
+  async function narrateSavedPoi(poiKey) {
+    if (!state.sessionId) return;
+    setStatus("Narrating", "neutral", "Preparing dedicated story & audio...");
+    try {
+      const url = `/api/sessions/${encodeURIComponent(state.sessionId)}/poi/${encodeURIComponent(
+        poiKey
+      )}/narrate?lang=${encodeURIComponent(state.language)}&audio=${state.audioEnabled}`;
+      const resp = await fetch(url, { method: "POST" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      renderNarration(data.narration, null, data.audio_url);
+      setStatus("Ready", "live", `Narrating ${data.poi.name}`);
+    } catch (err) {
+      setStatus("Error", "neutral", err.message);
+    }
+  }
+
+  function toggleGps() {
+    if (state.watchId !== null) {
+      navigator.geolocation.clearWatch(state.watchId);
+      state.watchId = null;
+      els.gpsToggleBtn.setAttribute("aria-pressed", "false");
+      els.gpsToggleBtn.textContent = "Live GPS";
+      setStatus("Paused", "neutral", "Browser GPS tracking stopped.");
+      return;
+    }
+
+    if (!("geolocation" in navigator)) {
+      setStatus("Unsupported", "neutral", "Geolocation is unavailable in this browser.");
+      return;
+    }
+
+    let firstFix = true;
+    els.gpsToggleBtn.setAttribute("aria-pressed", "true");
+    els.gpsToggleBtn.textContent = "Stop GPS";
+    setStatus("GPS Active", "live", "Waiting for GPS lock...");
+
+    state.watchId = navigator.geolocation.watchPosition(
+      async (pos) => {
+        const { latitude, longitude, accuracy, heading } = pos.coords;
+        await sendLiveStep(
+          latitude,
+          longitude,
+          accuracy,
+          Number.isFinite(heading) ? heading : null,
+          firstFix,
+          "Browser GPS"
+        );
+        firstFix = false;
+      },
+      (err) => {
+        setStatus("GPS Error", "neutral", `${err.message} (HTTPS required outside localhost).`);
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    );
+  }
+
+  async function runSimulatorStep() {
+    const route = SIM_ROUTES[els.simRoute.value] || SIM_ROUTES.buenos_aires;
+    if (state.simIndex >= route.length) {
+      stopSimulator();
+      els.simProgress.textContent = `Completed (${route.length} / ${route.length})`;
+      return;
+    }
+    const step = route[state.simIndex];
+    const isInitial = state.simIndex === 0;
+    state.simIndex += 1;
+    els.simProgress.textContent = `Step ${state.simIndex} / ${route.length}: ${step.label}`;
+    await sendLiveStep(step.lat, step.lon, 10, step.heading, isInitial, step.label);
+  }
+
+  function stopSimulator() {
+    if (state.simTimer) {
+      window.clearInterval(state.simTimer);
+      state.simTimer = null;
+    }
+  }
+
+  function bindEvents() {
+    els.exploreForm.addEventListener("submit", async (evt) => {
+      evt.preventDefault();
+      const query = els.exploreInput.value.trim();
+      if (query) await explorePlace(query);
+    });
+
+    els.gpsToggleBtn.addEventListener("click", toggleGps);
+
+    els.openSettingsBtn.addEventListener("click", () => {
+      els.settingsDialog.showModal();
+    });
+
+    els.openSimBtn.addEventListener("click", () => {
+      const route = SIM_ROUTES[els.simRoute.value] || SIM_ROUTES.buenos_aires;
+      els.simProgress.textContent = `Step ${state.simIndex} / ${route.length}`;
+      els.simDialog.showModal();
+    });
+
+    els.settingLanguage.addEventListener("change", () => {
+      state.language = els.settingLanguage.value;
+    });
+
+    els.settingRadius.addEventListener("input", () => {
+      state.radiusM = Number(els.settingRadius.value);
+      els.radiusReadout.textContent = `${state.radiusM} m`;
+    });
+
+    els.settingAudio.addEventListener("change", () => {
+      state.audioEnabled = els.settingAudio.checked;
+    });
+
+    els.resetSessionBtn.addEventListener("click", async () => {
+      if (!state.sessionId) return;
+      await fetch(`/api/sessions/${encodeURIComponent(state.sessionId)}/reset`, {
+        method: "POST",
+      });
+      setStatus("Reset", "neutral", "Seen landmarks cleared.");
+    });
+
+    els.simRoute.addEventListener("change", () => {
+      stopSimulator();
+      state.simIndex = 0;
+      const route = SIM_ROUTES[els.simRoute.value] || SIM_ROUTES.buenos_aires;
+      els.simProgress.textContent = `Step 0 / ${route.length}`;
+    });
+
+    els.simStepBtn.addEventListener("click", async () => {
+      await runSimulatorStep();
+    });
+
+    els.simStartBtn.addEventListener("click", async () => {
+      stopSimulator();
+      state.simIndex = 0;
+      state.trailCoords = [];
+      if (state.trailLine) state.trailLine.setLatLngs([]);
+      els.simDialog.close();
+      await runSimulatorStep();
+      state.simTimer = window.setInterval(runSimulatorStep, 5000);
+    });
+
+    els.simStopBtn.addEventListener("click", () => {
+      stopSimulator();
+      els.simProgress.textContent = "Stopped";
+    });
+  }
+
+  async function boot() {
+    initMap();
+    bindEvents();
+    try {
+      const health = await fetch("/api/health").then((r) => r.json());
+      if (!state.sessionId) {
+        state.language = health.default_language || "es";
+        state.radiusM = health.default_radius_m || 400;
+        els.settingLanguage.value = state.language;
+        els.settingRadius.value = String(state.radiusM);
+        els.radiusReadout.textContent = `${state.radiusM} m`;
+      }
+    } catch {
+      // Non-fatal if health check fails during early startup.
+    }
+
+    if (state.sessionId) {
+      await loadExistingSession(state.sessionId);
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", boot);
+})();

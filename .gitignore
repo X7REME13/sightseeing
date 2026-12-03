@@ -1,0 +1,28 @@
+# Python environments & bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets & local runtime state
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-wal
+*.db-shm
+*.ogg
+*.mp3
+*.wav
+
+# Editors & OS
+.DS_Store
+.vscode/
+.idea/

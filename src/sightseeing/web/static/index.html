@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sightseeing — Real-Time Historical Companion</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  >
+  <link rel="stylesheet" href="/static/styles.css">
+  <script
+    defer
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M12 2a7 7 0 0 0-7 7c0 5.1 6.1 12.1 6.4 12.4a.8.8 0 0 0 1.2 0C12.9 21.1 19 14.1 19 9a7 7 0 0 0-7-7m0 9.5a2.5 2.5 0 1 1 0-5a2.5 2.5 0 0 1 0 5"
+          />
+        </svg>
+        <div class="brand-copy">
+          <h1>Sightseeing</h1>
+          <p class="brand-subtitle">Live Historical Walking Companion</p>
+        </div>
+      </div>
+
+      <search class="search-bar">
+        <form id="explore-form" class="search-form">
+          <label for="explore-input" class="visually-hidden">Explore a city or landmark</label>
+          <input
+            id="explore-input"
+            name="query"
+            type="search"
+            placeholder="Explore any place (e.g. Plaza de Mayo, Colosseum)..."
+            autocomplete="off"
+            required
+          >
+          <button type="submit" class="btn btn-primary">Explore</button>
+        </form>
+      </search>
+
+      <div class="toolbar-actions">
+        <button id="gps-toggle-btn" type="button" class="btn btn-accent" aria-pressed="false">
+          Live GPS
+        </button>
+        <button id="open-sim-btn" type="button" class="btn btn-secondary">
+          Walk Simulator
+        </button>
+        <button id="open-settings-btn" type="button" class="btn btn-ghost">
+          Settings
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="story-pane" aria-label="Historical narration and landmarks">
+        <section class="status-banner" aria-live="polite">
+          <span id="session-badge" class="pill pill-neutral">Ready</span>
+          <p id="status-text" class="status-text">
+            Click anywhere on the map, search a city, or connect a Telegram Live Location session.
+          </p>
+        </section>
+
+        <section id="narration-card" class="narration-card" aria-label="Current guide narration">
+          <div class="narration-meta">
+            <h2 id="narration-headline">Your Personal Historian</h2>
+            <span id="provider-pill" class="pill pill-gold">Wikipedia + OSM + Gemini</span>
+          </div>
+          <p id="place-subtitle" class="place-subtitle">No location selected yet</p>
+          <div id="narration-body" class="narration-body">
+            Select a point on the map or launch the Walk Simulator to hear grounded historical context and audio narration.
+          </div>
+          <div id="audio-wrapper" class="audio-wrapper" hidden>
+            <audio id="guide-audio" controls preload="metadata"></audio>
+          </div>
+        </section>
+
+        <section class="landmarks-section" aria-label="Nearby historical landmarks">
+          <div class="landmarks-header">
+            <h2>Nearby Landmarks</h2>
+            <span id="poi-count" class="pill pill-neutral">0</span>
+          </div>
+          <ul id="poi-list" class="poi-list"></ul>
+        </section>
+      </aside>
+
+      <section class="map-pane" aria-label="Interactive historical map">
+        <div id="map" class="map-canvas"></div>
+        <div class="map-overlay-hint">
+          Click any spot on the map to uncover its history
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="settings-dialog" class="modal-dialog" closedby="any" aria-labelledby="settings-title">
+    <form method="dialog" class="dialog-card">
+      <div class="dialog-header">
+        <h2 id="settings-title">Guide Settings</h2>
+        <button type="submit" value="close" class="btn btn-ghost" aria-label="Close settings">Close</button>
+      </div>
+      <div class="dialog-body">
+        <label class="field">
+          <span>Language (Narration &amp; Wikipedia)</span>
+          <select id="setting-language">
+            <option value="es">Español (es)</option>
+            <option value="en">English (en)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Discovery Radius (<strong id="radius-readout">400 m</strong>)</span>
+          <input id="setting-radius" type="range" min="150" max="1500" step="50" value="400">
+        </label>
+        <label class="field-check">
+          <input id="setting-audio" type="checkbox" checked>
+          <span>Generate Google TTS audio guide automatically</span>
+        </label>
+      </div>
+      <div class="dialog-footer">
+        <button id="reset-session-btn" type="button" class="btn btn-secondary">Reset Seen Landmarks</button>
+        <button type="submit" value="save" class="btn btn-primary">Done</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="sim-dialog" class="modal-dialog" closedby="any" aria-labelledby="sim-title">
+    <form method="dialog" class="dialog-card">
+      <div class="dialog-header">
+        <h2 id="sim-title">Live Walk Simulator</h2>
+        <button type="submit" value="close" class="btn btn-ghost" aria-label="Close simulator">Close</button>
+      </div>
+      <div class="dialog-body">
+        <p class="dialog-note">
+          Simulate continuous GPS movement through real landmarks to test geofencing, breadcrumb tracking, and POI deduplication from your desktop.
+        </p>
+        <label class="field">
+          <span>Choose Historic Route</span>
+          <select id="sim-route">
+            <option value="buenos_aires">Buenos Aires — Plaza de Mayo &amp; Monserrat</option>
+            <option value="rome">Rome — Colosseum to Roman Forum</option>
+          </select>
+        </label>
+        <div class="sim-controls">
+          <button id="sim-start-btn" type="button" class="btn btn-primary">Start Auto-Walk</button>
+          <button id="sim-step-btn" type="button" class="btn btn-secondary">Next Step</button>
+          <button id="sim-stop-btn" type="button" class="btn btn-ghost">Stop</button>
+        </div>
+        <p id="sim-progress" class="sim-progress">Step 0 / 0</p>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
