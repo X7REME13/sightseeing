@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from urllib.parse import unquote, urlparse
 
 from sightseeing.geo import (
     bearing_to_cardinal,
@@ -16,6 +17,7 @@ from sightseeing.geo import (
 from sightseeing.models import Coordinates, HistoricalPOI, PlaceContext
 from sightseeing.services.nominatim import NominatimService
 from sightseeing.services.overpass import OverpassCandidate, OverpassService
+from sightseeing.services.wikidata import WikidataFacts, WikidataService
 from sightseeing.services.wikipedia import WikipediaCandidate, WikipediaService
 
 logger = logging.getLogger(__name__)
@@ -123,30 +125,55 @@ def _score_poi(
     has_heritage: bool,
     has_osm_history: bool,
 ) -> float:
-    proximity = max(0.0, 1.0 - (distance_m / max(40.0, float(radius_m)))) * 100.0
-    wiki_bonus = 18.0 if has_wiki_summary else 0.0
-    depth_bonus = min(10.0, summary_len / 140.0)
-    heritage_bonus = 14.0 if has_heritage else 0.0
+    proximity = max(0.0, 1.0 - (distance_m / max(40.0, float(radius_m)))) * 85.0
+    wiki_bonus = 42.0 if has_wiki_summary else 0.0
+    depth_bonus = min(15.0, summary_len / 120.0)
+    heritage_bonus = 16.0 if has_heritage else 0.0
     osm_bonus = 8.0 if has_osm_history else 0.0
+    stub_penalty = -30.0 if (not has_wiki_summary and summary_len == 0 and not has_heritage) else 0.0
     macro_penalty = -120.0 if _is_macro_region(title, place) else 0.0
     return round(
-        proximity + wiki_bonus + depth_bonus + heritage_bonus + osm_bonus + macro_penalty,
+        proximity
+        + wiki_bonus
+        + depth_bonus
+        + heritage_bonus
+        + osm_bonus
+        + stub_penalty
+        + macro_penalty,
         2,
     )
 
 
+def _resolve_wiki_lookup(poi: HistoricalPOI, default_lang: str) -> tuple[str, str] | None:
+    if poi.source_url and "wikipedia.org/wiki/" in poi.source_url:
+        parsed = urlparse(poi.source_url)
+        host_lang = parsed.netloc.split(".")[0].lower()
+        title_part = parsed.path.split("/wiki/", 1)[-1]
+        if host_lang in ("es", "en") and title_part:
+            return host_lang, unquote(title_part).replace("_", " ")
+    if poi.poi_key.startswith("wp:"):
+        parts = poi.poi_key.split(":", 2)
+        if len(parts) == 3:
+            return parts[1], poi.name
+    if poi.wikipedia_pageid is not None:
+        return ("en" if default_lang.lower().startswith("en") else "es"), poi.name
+    return None
+
+
 class GeoAggregator:
-    """Queries Nominatim, Wikipedia, and Overpass concurrently and ranks merged POIs."""
+    """Queries Nominatim, Wikipedia, Overpass, and Wikidata concurrently and ranks POIs."""
 
     def __init__(
         self,
         nominatim: NominatimService,
         wikipedia: WikipediaService,
         overpass: OverpassService,
+        wikidata: WikidataService | None = None,
     ) -> None:
         self.nominatim = nominatim
         self.wikipedia = wikipedia
         self.overpass = overpass
+        self.wikidata = wikidata
 
     async def discover(
         self,
@@ -229,6 +256,17 @@ class GeoAggregator:
                     start_date=matched_osm.start_date if matched_osm else None,
                     architect=matched_osm.architect if matched_osm else None,
                     heritage=matched_osm.heritage if matched_osm else None,
+                    wikidata_id=(
+                        wiki.wikidata_id
+                        or (matched_osm.wikidata_tag if matched_osm else None)
+                    ),
+                    architectural_style=matched_osm.architectural_style if matched_osm else None,
+                    material=matched_osm.material if matched_osm else None,
+                    opening_hours=matched_osm.opening_hours if matched_osm else None,
+                    fee=matched_osm.fee if matched_osm else None,
+                    website=matched_osm.website if matched_osm else None,
+                    guided_tours=matched_osm.guided_tours if matched_osm else None,
+                    inscription=matched_osm.inscription if matched_osm else None,
                     score=_score_poi(
                         dist,
                         radius_m,
@@ -265,7 +303,7 @@ class GeoAggregator:
                 if wp_lang in ("es", "en") and wp_title.strip():
                     titles_by_lang.setdefault(wp_lang, []).append(wp_title.strip())
 
-        wp_tag_enrichment: dict[str, tuple[str, str | None, str | None]] = {}
+        wp_tag_enrichment: dict[str, tuple[str, str | None, str | None, str | None]] = {}
         if titles_by_lang and hasattr(self.wikipedia, "fetch_summaries_by_titles"):
             wp_tag_enrichment = await self.wikipedia.fetch_summaries_by_titles(titles_by_lang)
 
@@ -279,19 +317,23 @@ class GeoAggregator:
             summary = osm.description or ""
             source_url = f"https://www.openstreetmap.org/{osm.osm_id}"
             image_url: str | None = None
+            wikidata_id: str | None = osm.wikidata_tag
             has_wiki = False
 
             if osm.wikipedia_tag and ":" in osm.wikipedia_tag:
                 wp_lang, wp_title = osm.wikipedia_tag.split(":", 1)
                 enrichment = wp_tag_enrichment.get(f"{wp_lang.strip().lower()}:{wp_title.strip()}")
                 if enrichment:
-                    wp_summary, wp_url, wp_image = enrichment
+                    wp_summary, wp_url, wp_image = enrichment[:3]
+                    wp_qid = enrichment[3] if len(enrichment) > 3 else None
                     if wp_summary:
                         summary = wp_summary
                         has_wiki = True
                     if wp_url:
                         source_url = wp_url
                     image_url = wp_image
+                    if wp_qid and not wikidata_id:
+                        wikidata_id = wp_qid
 
             pois.append(
                 HistoricalPOI(
@@ -313,6 +355,14 @@ class GeoAggregator:
                     start_date=osm.start_date,
                     architect=osm.architect,
                     heritage=osm.heritage,
+                    wikidata_id=wikidata_id,
+                    architectural_style=osm.architectural_style,
+                    material=osm.material,
+                    opening_hours=osm.opening_hours,
+                    fee=osm.fee,
+                    website=osm.website,
+                    guided_tours=osm.guided_tours,
+                    inscription=osm.inscription,
                     score=_score_poi(
                         dist,
                         radius_m,
@@ -327,10 +377,17 @@ class GeoAggregator:
             )
 
         non_macro = [p for p in pois if not _is_macro_region(p.name, place)]
+        has_rich_poi = any(
+            len(p.summary or "") >= 25 or p.wikipedia_pageid is not None
+            for p in non_macro
+        )
         if non_macro:
             pois = non_macro
-        elif radius_m < 260:
-            # Smart line-of-sight edge fallback for large plazas/monuments whose center pin sits slightly farther away.
+        else:
+            pois = []
+
+        if not has_rich_poi and radius_m < 260:
+            # Smart line-of-sight edge fallback when tight radius only yields empty OSM stubs or macro pages.
             fallback_radius = min(260, max(250, radius_m * 2))
             try:
                 fallback_wiki = await self.wikipedia.search_nearby(
@@ -344,9 +401,10 @@ class GeoAggregator:
                 logger.warning("Wikipedia edge fallback failed: %s", exc)
                 fallback_wiki = []
 
+            existing_keys = {p.poi_key for p in pois}
             fallback_pois: list[HistoricalPOI] = []
             for wiki in fallback_wiki:
-                if _is_macro_region(wiki.title, place):
+                if wiki.poi_key in existing_keys or _is_macro_region(wiki.title, place):
                     continue
                 dist = haversine_distance_m(
                     coords.latitude, coords.longitude, wiki.latitude, wiki.longitude
@@ -372,6 +430,7 @@ class GeoAggregator:
                         source_url=wiki.source_url,
                         image_url=wiki.image_url,
                         wikipedia_pageid=wiki.pageid,
+                        wikidata_id=wiki.wikidata_id,
                         score=_score_poi(
                             dist,
                             fallback_radius,
@@ -385,9 +444,88 @@ class GeoAggregator:
                     )
                 )
             fallback_pois.sort(key=lambda item: (item.distance_m, -item.score))
-            pois = fallback_pois[:2]
-        else:
-            pois = []
+            pois = pois + fallback_pois[:2]
 
         pois.sort(key=lambda item: (-item.score, item.distance_m))
-        return place, pois[:limit]
+        top_pois = pois[:limit]
+        await self.enrich_pois(top_pois, lang=lang, max_items=2)
+        return place, top_pois
+
+    async def enrich_pois(
+        self,
+        pois: list[HistoricalPOI],
+        *,
+        lang: str = "es",
+        max_items: int = 2,
+    ) -> None:
+        """Enrich top ranked POIs concurrently with full Wikipedia sections and Wikidata facts."""
+        targets = pois[:max_items]
+        if not targets:
+            return
+
+        wiki_lookups: dict[int, tuple[str, str]] = {}
+        for idx, poi in enumerate(targets):
+            if not poi.full_text or not poi.sections:
+                resolved = _resolve_wiki_lookup(poi, lang)
+                if resolved:
+                    wiki_lookups[idx] = resolved
+
+        qids = [poi.wikidata_id for poi in targets if poi.wikidata_id]
+
+        wiki_task = (
+            self.wikipedia.fetch_full_articles(list(wiki_lookups.values()))
+            if wiki_lookups and hasattr(self.wikipedia, "fetch_full_articles")
+            else None
+        )
+        wd_task = (
+            self.wikidata.fetch_entities(qids, lang=lang)
+            if qids and self.wikidata is not None
+            else None
+        )
+
+        articles: dict[str, tuple[str, dict[str, str]]] = {}
+        wd_map: dict[str, WikidataFacts] = {}
+
+        if wiki_task is not None and wd_task is not None:
+            res_a, res_b = await asyncio.gather(wiki_task, wd_task, return_exceptions=True)
+            if isinstance(res_a, dict):
+                articles = res_a
+            if isinstance(res_b, dict):
+                wd_map = res_b
+        elif wiki_task is not None:
+            res_a = await wiki_task
+            if isinstance(res_a, dict):
+                articles = res_a
+        elif wd_task is not None:
+            res_b = await wd_task
+            if isinstance(res_b, dict):
+                wd_map = res_b
+
+        for idx, poi in enumerate(targets):
+            lookup = wiki_lookups.get(idx)
+            if lookup:
+                art = articles.get(f"{lookup[0]}:{lookup[1]}")
+                if art:
+                    full_text, sections = art
+                    if full_text and not poi.full_text:
+                        poi.full_text = full_text
+                    if sections and not poi.sections:
+                        poi.sections = sections
+
+            if poi.wikidata_id:
+                facts = wd_map.get(poi.wikidata_id.upper())
+                if facts:
+                    if not poi.architectural_style and facts.architectural_style:
+                        poi.architectural_style = facts.architectural_style
+                    if not poi.architect and facts.architect:
+                        poi.architect = facts.architect
+                    if not poi.start_date and facts.start_date:
+                        poi.start_date = facts.start_date
+                    if not poi.heritage and facts.heritage:
+                        poi.heritage = facts.heritage
+                    if not poi.material and facts.material:
+                        poi.material = facts.material
+                    if poi.height_m is None and facts.height_m is not None:
+                        poi.height_m = facts.height_m
+                    if not poi.website and facts.website:
+                        poi.website = facts.website

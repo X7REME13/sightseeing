@@ -1,8 +1,11 @@
-"""Wikipedia GeoSearch and batch page extract/thumbnail client."""
+"""Wikipedia GeoSearch, batch extracts, and full-section article parser client."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,10 +15,65 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_USER_AGENT = "Sightseeing/0.1 (+https://github.com/X7REME13/sightseeing)"
 
+_HEADING_RE = re.compile(r"^\s*={2,6}\s*(.+?)\s*={2,6}\s*$")
+
+_BOILERPLATE_SECTIONS = frozenset(
+    {
+        "referencias",
+        "enlaces externos",
+        "véase también",
+        "vease tambien",
+        "bibliografía",
+        "bibliografia",
+        "notas",
+        "notas y referencias",
+        "galería",
+        "galeria",
+        "references",
+        "external links",
+        "see also",
+        "further reading",
+        "notes",
+        "gallery",
+    }
+)
+
+
+def parse_wiki_sections(text: str) -> dict[str, str]:
+    """Split MediaWiki plain-text extract headings (`== ... ==`) into clean section text."""
+    if not text or not text.strip():
+        return {}
+
+    sections: dict[str, list[str]] = {}
+    current_heading = "intro"
+    sections[current_heading] = []
+
+    for line in text.splitlines():
+        match = _HEADING_RE.match(line)
+        if match:
+            heading = match.group(1).strip()
+            if heading.lower() in _BOILERPLATE_SECTIONS:
+                current_heading = "__skip__"
+            else:
+                current_heading = heading
+                sections.setdefault(current_heading, [])
+            continue
+        if current_heading == "__skip__":
+            continue
+        stripped = line.strip()
+        if stripped:
+            sections.setdefault(current_heading, []).append(stripped)
+
+    return {
+        heading: " ".join(lines).strip()
+        for heading, lines in sections.items()
+        if lines and heading != "__skip__"
+    }
+
 
 @dataclass(slots=True)
 class WikipediaCandidate:
-    """Raw geotagged Wikipedia article enriched with summary extract and thumbnail."""
+    """Raw geotagged Wikipedia article enriched with summary extract and Wikidata ID."""
 
     poi_key: str
     pageid: int
@@ -26,19 +84,23 @@ class WikipediaCandidate:
     summary: str
     source_url: str | None = None
     image_url: str | None = None
+    wikidata_id: str | None = None
 
 
 class WikipediaService:
-    """Fetches geotagged Wikipedia articles and enriches them in one batch call."""
+    """Fetches geotagged Wikipedia articles, summaries, and full sectioned text."""
 
     def __init__(
         self,
         client: httpx.AsyncClient,
         *,
         user_agent: str = DEFAULT_USER_AGENT,
+        article_cache_ttl_sec: float = 3600.0,
     ) -> None:
         self._client = client
         self._user_agent = user_agent
+        self._article_cache_ttl_sec = article_cache_ttl_sec
+        self._article_cache: dict[tuple[str, str], tuple[float, tuple[str, dict[str, str]]]] = {}
 
     async def _query_edition(
         self,
@@ -88,13 +150,14 @@ class WikipediaService:
                 params={
                     "action": "query",
                     "pageids": "|".join(page_ids),
-                    "prop": "extracts|pageimages|info",
+                    "prop": "extracts|pageimages|info|pageprops",
                     "exintro": 1,
                     "explaintext": 1,
                     "exchars": 1400,
                     "inprop": "url",
                     "piprop": "thumbnail",
                     "pithumbsize": 640,
+                    "ppprop": "wikibase_item",
                     "format": "json",
                     "formatversion": 2,
                 },
@@ -121,6 +184,12 @@ class WikipediaService:
             thumbnail = detail.get("thumbnail")
             image_url = thumbnail.get("source") if isinstance(thumbnail, dict) else None
             source_url = detail.get("fullurl") or f"https://{lang}.wikipedia.org/?curid={pageid}"
+            pageprops = detail.get("pageprops")
+            wikidata_id = (
+                str(pageprops["wikibase_item"]).strip()
+                if isinstance(pageprops, dict) and pageprops.get("wikibase_item")
+                else None
+            )
 
             candidates.append(
                 WikipediaCandidate(
@@ -133,6 +202,7 @@ class WikipediaService:
                     summary=extract,
                     source_url=source_url,
                     image_url=image_url,
+                    wikidata_id=wikidata_id,
                 )
             )
         return candidates
@@ -141,7 +211,7 @@ class WikipediaService:
         self,
         lat: float,
         lon: float,
-        radius_m: int = 400,
+        radius_m: int = 150,
         lang: str = "es",
         limit: int = 12,
     ) -> list[WikipediaCandidate]:
@@ -163,9 +233,9 @@ class WikipediaService:
     async def fetch_summaries_by_titles(
         self,
         titles_by_lang: dict[str, list[str]],
-    ) -> dict[str, tuple[str, str | None, str | None]]:
-        """Batch-fetch `(summary, fullurl, image_url)` keyed by `'lang:Title'` for OSM tags."""
-        enriched: dict[str, tuple[str, str | None, str | None]] = {}
+    ) -> dict[str, tuple[str, str | None, str | None, str | None]]:
+        """Batch-fetch `(summary, fullurl, image_url, wikidata_id)` keyed by `'lang:Title'`."""
+        enriched: dict[str, tuple[str, str | None, str | None, str | None]] = {}
         headers = {"User-Agent": self._user_agent, "Accept": "application/json"}
 
         for lang, raw_titles in titles_by_lang.items():
@@ -180,13 +250,14 @@ class WikipediaService:
                         "action": "query",
                         "titles": "|".join(titles[:20]),
                         "redirects": 1,
-                        "prop": "extracts|pageimages|info",
+                        "prop": "extracts|pageimages|info|pageprops",
                         "exintro": 1,
                         "explaintext": 1,
                         "exchars": 900,
                         "inprop": "url",
                         "piprop": "thumbnail",
                         "pithumbsize": 640,
+                        "ppprop": "wikibase_item",
                         "format": "json",
                         "formatversion": 2,
                     },
@@ -229,6 +300,78 @@ class WikipediaService:
                 thumb = page.get("thumbnail")
                 image_url = thumb.get("source") if isinstance(thumb, dict) else None
                 fullurl = page.get("fullurl")
-                enriched[f"{lang}:{orig_title}"] = (extract, fullurl, image_url)
+                pageprops = page.get("pageprops")
+                wikidata_id = (
+                    str(pageprops["wikibase_item"]).strip()
+                    if isinstance(pageprops, dict) and pageprops.get("wikibase_item")
+                    else None
+                )
+                enriched[f"{lang}:{orig_title}"] = (extract, fullurl, image_url, wikidata_id)
 
         return enriched
+
+    async def _fetch_single_full_article(
+        self,
+        lang: str,
+        title: str,
+    ) -> tuple[str, tuple[str, dict[str, str]]]:
+        key = (lang, title)
+        now = time.monotonic()
+        cached = self._article_cache.get(key)
+        if cached and (now - cached[0]) < self._article_cache_ttl_sec:
+            return f"{lang}:{title}", cached[1]
+
+        api_url = f"https://{lang}.wikipedia.org/w/api.php"
+        headers = {"User-Agent": self._user_agent, "Accept": "application/json"}
+        try:
+            resp = await self._client.get(
+                api_url,
+                params={
+                    "action": "query",
+                    "titles": title,
+                    "redirects": 1,
+                    "prop": "extracts",
+                    "explaintext": 1,
+                    "format": "json",
+                    "formatversion": 2,
+                },
+                headers=headers,
+                timeout=4.5,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            pages = (data.get("query") or {}).get("pages") or []
+            if not pages or not isinstance(pages[0], dict):
+                return f"{lang}:{title}", ("", {})
+            raw_extract = str(pages[0].get("extract") or "").strip()
+            if not raw_extract:
+                return f"{lang}:{title}", ("", {})
+            truncated = raw_extract[:6000].strip()
+            sections = parse_wiki_sections(truncated)
+            value = (truncated, sections)
+            self._article_cache[key] = (time.monotonic(), value)
+            return f"{lang}:{title}", value
+        except Exception as exc:
+            logger.warning("Wikipedia full article fetch failed (%s:%s): %s", lang, title, exc)
+            return f"{lang}:{title}", ("", {})
+
+    async def fetch_full_articles(
+        self,
+        items: list[tuple[str, str]],
+    ) -> dict[str, tuple[str, dict[str, str]]]:
+        """Fetch full plain-text sectioned articles concurrently for `(lang, title)` pairs."""
+        unique = list(dict.fromkeys((lang.strip().lower(), title.strip()) for lang, title in items if title.strip()))
+        if not unique:
+            return {}
+
+        results = await asyncio.gather(
+            *(self._fetch_single_full_article(lang, title) for lang, title in unique),
+            return_exceptions=True,
+        )
+        out: dict[str, tuple[str, dict[str, str]]] = {}
+        for item in results:
+            if isinstance(item, tuple):
+                key, value = item
+                if value[0] or value[1]:
+                    out[key] = value
+        return out

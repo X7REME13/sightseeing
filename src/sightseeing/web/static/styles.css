@@ -277,6 +277,51 @@ body {
   font-size: 0.92rem;
   white-space: pre-line;
   color: var(--ink-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.dossier-card {
+  padding: 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-parchment);
+  border: 1px solid var(--border-subtle);
+}
+
+.dossier-card h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.96rem;
+  color: var(--navy-header);
+}
+
+.dossier-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.dossier-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.35rem 0.6rem;
+  align-items: baseline;
+}
+
+.dossier-row dt {
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--terracotta-dark);
+}
+
+.dossier-row dd {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--ink-primary);
+  white-space: normal;
 }
 
 .narration-actions {

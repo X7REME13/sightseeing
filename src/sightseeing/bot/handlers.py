@@ -27,7 +27,13 @@ from telegram.ext import (
     filters,
 )
 
-from sightseeing.models import AudioAsset, Coordinates, DiscoveryResponse, HistoricalPOI
+from sightseeing.models import (
+    AudioAsset,
+    Coordinates,
+    DiscoveryResponse,
+    HistoricalPOI,
+    SpotHighlight,
+)
 from sightseeing.services.engine import TourismEngine
 
 logger = logging.getLogger(__name__)
@@ -76,6 +82,38 @@ def _build_poi_keyboard(
     return InlineKeyboardMarkup(rows) if rows else None
 
 
+def _format_spot_cards_html(cards: list[SpotHighlight], lang: str) -> str:
+    blocks: list[str] = []
+    for card in cards:
+        dist = f" ({round(card.distance_m)} m" if card.distance_m is not None else ""
+        if dist and card.direction:
+            dist += f" · {html.escape(card.direction)}"
+        if dist:
+            dist += ")"
+
+        rows = [f"🏛️ <b>{html.escape(card.name)}</b>{dist}"]
+        if lang == "es":
+            if card.architecture:
+                rows.append(f"📐 <b>Arquitectura:</b> {html.escape(card.architecture)}")
+            if card.history:
+                rows.append(f"📜 <b>Historia:</b> {html.escape(card.history)}")
+            if card.curiosity:
+                rows.append(f"🔍 <b>Qué notar:</b> {html.escape(card.curiosity)}")
+            if card.visitor_info:
+                rows.append(f"🎟️ <b>Visitas y datos:</b> {html.escape(card.visitor_info)}")
+        else:
+            if card.architecture:
+                rows.append(f"📐 <b>Architecture:</b> {html.escape(card.architecture)}")
+            if card.history:
+                rows.append(f"📜 <b>History:</b> {html.escape(card.history)}")
+            if card.curiosity:
+                rows.append(f"🔍 <b>What to notice:</b> {html.escape(card.curiosity)}")
+            if card.visitor_info:
+                rows.append(f"🎟️ <b>Visits &amp; tips:</b> {html.escape(card.visitor_info)}")
+        blocks.append("\n".join(rows))
+    return "\n\n".join(blocks)
+
+
 def _format_discovery_html(
     discovery: DiscoveryResponse,
     engine: TourismEngine,
@@ -85,13 +123,17 @@ def _format_discovery_html(
     live_walking_hint: bool = False,
 ) -> str:
     headline = html.escape(discovery.narration.headline)
-    summary = html.escape(discovery.narration.chat_summary)
     prefix = (
         "🛰️ <b>Live Guide</b>"
         if (live_badge and lang == "en")
         else ("🛰️ <b>Guía en Vivo</b>" if live_badge else "🧭 <b>Sightseeing</b>")
     )
-    lines = [f"{prefix} — <b>{headline}</b>", "", summary]
+    body = (
+        _format_spot_cards_html(discovery.narration.spot_cards, lang)
+        if discovery.narration.spot_cards
+        else html.escape(discovery.narration.chat_summary)
+    )
+    lines = [f"{prefix} — <b>{headline}</b>", "", body]
 
     sources = [p for p in discovery.pois[:3] if p.source_url]
     if sources:
@@ -676,11 +718,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     poi, narration, _ = result
-    lines = [
-        f"🏛️ <b>{html.escape(poi.name)}</b>",
-        "",
-        html.escape(narration.chat_summary),
-    ]
+    body = (
+        _format_spot_cards_html(narration.spot_cards, prefs.language)
+        if narration.spot_cards
+        else f"🏛️ <b>{html.escape(poi.name)}</b>\n\n{html.escape(narration.chat_summary)}"
+    )
+    lines = [body]
     if poi.source_url:
         label = "Leer más" if prefs.language == "es" else "Read more"
         lines.append(f'\n🔗 <a href="{html.escape(poi.source_url, quote=True)}">{label}</a>')

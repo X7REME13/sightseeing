@@ -39,6 +39,7 @@ from sightseeing.services.narrator import GeminiNarrator
 from sightseeing.services.nominatim import NominatimService
 from sightseeing.services.overpass import OverpassService
 from sightseeing.services.tts import GoogleTTSService
+from sightseeing.services.wikidata import WikidataService
 from sightseeing.services.wikipedia import WikipediaService
 
 logger = logging.getLogger(__name__)
@@ -123,7 +124,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         nominatim = NominatimService(http_client)
         wikipedia = WikipediaService(http_client)
         overpass = OverpassService(http_client)
-        aggregator = GeoAggregator(nominatim, wikipedia, overpass)
+        wikidata = WikidataService(http_client)
+        aggregator = GeoAggregator(nominatim, wikipedia, overpass, wikidata=wikidata)
         narrator = GeminiNarrator(cfg)
         tts = GoogleTTSService(cfg)
         event_bus = SessionEventBus()

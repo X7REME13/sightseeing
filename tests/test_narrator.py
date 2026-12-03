@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from sightseeing.config import Settings
-from sightseeing.models import HistoricalPOI, PlaceContext
+from sightseeing.models import HistoricalPOI, PlaceContext, SpotHighlight
 from sightseeing.services.narrator import GeminiNarrator, _GeminiNarrationSchema
 
 
@@ -72,4 +72,99 @@ async def test_narrator_uses_gemini_structured_output(tmp_settings: Settings) ->
     assert result.provider == cfg.gemini_text_model
     assert result.headline == "Revolución frente al Cabildo"
     assert "Cabildo" in result.audio_script
+    assert len(result.spot_cards) == 1
     mock_client.aio.models.generate_content.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_narrator_extracts_four_pillar_dossier_from_sections_and_tags(
+    tmp_settings: Settings,
+) -> None:
+    poi = HistoricalPOI(
+        poi_key="wp:es:280781",
+        name="Plaza Independencia (Mendoza)",
+        latitude=-32.8901,
+        longitude=-68.8449,
+        distance_m=140.0,
+        bearing_deg=270.0,
+        cardinal_direction="O",
+        walking_minutes=1.7,
+        category="plaza",
+        summary="La Plaza Independencia es un espacio urbano inaugurado en 1863.",
+        architect="Julio Balloffet",
+        architectural_style="neoclásico",
+        start_date="1863",
+        heritage="Patrimonio Provincial",
+        opening_hours="24/7",
+        guided_tours="Circuitos guiados diarios desde la oficina de turismo",
+        website="https://ciudaddemendoza.gob.ar",
+        full_text=(
+            "La Plaza Independencia fue inaugurada en 1863. "
+            "Luego del terremoto de 1861, el ingeniero Julio Balloffet proyectó la nueva traza en damero. "
+            "En el centro se luce una fuente de aguas danzantes y debajo funciona el Museo Municipal de Arte Moderno."
+        ),
+        sections={
+            "intro": "La Plaza Independencia es un espacio urbano inaugurado en 1863.",
+            "Historia": (
+                "Luego del terremoto de 1861 que devastó la ciudad antigua, "
+                "el ingeniero Julio Balloffet diseñó la reconstrucción con traza en damero y cinco plazas."
+            ),
+            "Friso": (
+                "En la parte posterior de la fuente central destaca un friso en bajorrelieve de la escultora Eliana Molinelli."
+            ),
+            "Aguas Danzantes": (
+                "La fuente principal ofrece un espectáculo nocturno de aguas danzantes acompañado de música clásica."
+            ),
+        },
+    )
+
+    narrator = GeminiNarrator(tmp_settings)
+    place = PlaceContext(display_name="Sarmiento, Ciudad de Mendoza", city="Ciudad de Mendoza")
+    result = await narrator.narrate(place, [poi], lang="es")
+
+    assert result.provider == "grounded-fallback"
+    assert len(result.spot_cards) == 1
+    card = result.spot_cards[0]
+    assert isinstance(card, SpotHighlight)
+    assert card.architecture is not None and "neoclásico" in card.architecture
+    assert card.history is not None and "1861" in card.history
+    assert card.curiosity is not None and ("Friso" in card.curiosity or "Aguas Danzantes" in card.curiosity)
+    assert card.visitor_info is not None and "Circuitos guiados" in card.visitor_info
+    assert "Arquitectura" in result.chat_summary
+    assert "Historia" in result.chat_summary
+    assert "Qué notar" in result.chat_summary
+    assert "Visitas y datos" in result.chat_summary
+
+
+@pytest.mark.asyncio
+async def test_narrator_gemini_spot_cards_preserved(tmp_settings: Settings) -> None:
+    card = SpotHighlight(
+        name="Cabildo de Buenos Aires",
+        distance_m=120.0,
+        direction="justo delante de vos",
+        architecture="Estilo colonial neoclásico diseñado por Andrés Blanqui en 1725.",
+        history="Fue sede de los históricos debates de la Revolución de Mayo en 1810.",
+        curiosity="Notá que sus arcos laterales fueron recortados al abrir la Avenida de Mayo.",
+        visitor_info="Museo abierto de miércoles a domingo con visitas guiadas.",
+    )
+    payload = _GeminiNarrationSchema(
+        headline="Cabildo histórico",
+        chat_summary="Resumen del Cabildo.",
+        audio_script="Delante tuyo está el Cabildo de Buenos Aires.",
+        featured_pois=["Cabildo de Buenos Aires"],
+        spot_cards=[card],
+    )
+    mock_client = SimpleNamespace(
+        aio=SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=AsyncMock(return_value=SimpleNamespace(parsed=payload, text=""))
+            )
+        )
+    )
+    cfg = Settings(data_dir=tmp_settings.data_dir, gemini_api_key="test-key")
+    narrator = GeminiNarrator(cfg, client=mock_client)
+    result = await narrator.narrate(None, [_sample_poi()], lang="es")
+
+    assert len(result.spot_cards) == 1
+    assert result.spot_cards[0].curiosity == card.curiosity
+    assert result.spot_cards[0].visitor_info == card.visitor_info

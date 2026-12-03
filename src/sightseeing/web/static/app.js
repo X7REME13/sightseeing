@@ -143,7 +143,66 @@
     els.narrationHeadline.textContent = narration.headline || "Historical Guide";
     els.providerPill.textContent = narration.provider || "grounded";
     els.placeSubtitle.textContent = place ? place.display_name : "Coordinates pinned";
-    els.narrationBody.textContent = narration.chat_summary || "";
+
+    const cards = Array.isArray(narration.spot_cards) ? narration.spot_cards : [];
+    els.narrationBody.innerHTML = "";
+    if (cards.length) {
+      const labels =
+        state.language === "es"
+          ? {
+              arch: "Arquitectura",
+              hist: "Historia",
+              cur: "Qué notar",
+              vis: "Visitas y datos",
+            }
+          : {
+              arch: "Architecture",
+              hist: "History",
+              cur: "What to Notice",
+              vis: "Visits & Tips",
+            };
+
+      cards.forEach((card) => {
+        const box = document.createElement("article");
+        box.className = "dossier-card";
+
+        const heading = document.createElement("h3");
+        const meta = [
+          typeof card.distance_m === "number" ? `${Math.round(card.distance_m)} m` : "",
+          card.direction || "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        heading.textContent = meta ? `${card.name} (${meta})` : card.name;
+        box.appendChild(heading);
+
+        const dl = document.createElement("dl");
+        dl.className = "dossier-list";
+
+        const entries = [
+          [labels.arch, card.architecture],
+          [labels.hist, card.history],
+          [labels.cur, card.curiosity],
+          [labels.vis, card.visitor_info],
+        ];
+        entries.forEach(([label, val]) => {
+          if (!val) return;
+          const row = document.createElement("div");
+          row.className = "dossier-row";
+          const dt = document.createElement("dt");
+          dt.textContent = label;
+          const dd = document.createElement("dd");
+          dd.textContent = val;
+          row.append(dt, dd);
+          dl.appendChild(row);
+        });
+
+        box.appendChild(dl);
+        els.narrationBody.appendChild(box);
+      });
+    } else {
+      els.narrationBody.textContent = narration.chat_summary || "";
+    }
 
     if (audioUrl) {
       els.guideAudio.src = audioUrl;
@@ -152,7 +211,9 @@
     } else {
       els.audioWrapper.hidden = true;
       els.guideAudio.removeAttribute("src");
-      els.listenAudioBtn.hidden = !(state.sessionId && narration.chat_summary);
+      els.listenAudioBtn.hidden = !(
+        state.sessionId && (narration.chat_summary || cards.length)
+      );
     }
   }
 
@@ -196,9 +257,13 @@
       badges.className = "poi-badges";
       const distVal = typeof poi.distance_m === "number" ? `${Math.round(poi.distance_m)} m` : "";
       const dirVal = poi.relative_direction || poi.cardinal_direction || "";
-      const metaParts = [distVal, dirVal, poi.start_date ? `Built ${poi.start_date}` : ""].filter(
-        Boolean
-      );
+      const metaParts = [
+        distVal,
+        dirVal,
+        poi.architectural_style || "",
+        poi.start_date ? `Built ${poi.start_date}` : "",
+        poi.opening_hours ? `Hours: ${poi.opening_hours}` : "",
+      ].filter(Boolean);
       badges.textContent = metaParts.join(" · ");
       if (metaParts.length) item.appendChild(badges);
 
@@ -234,19 +299,22 @@
 
       item.appendChild(actions);
 
-      if (poi.source_url) {
+      if (poi.source_url || poi.website) {
         const details = document.createElement("details");
         details.className = "poi-details";
         const summary = document.createElement("summary");
-        summary.textContent = "Verified Source";
-        const p = document.createElement("p");
-        const link = document.createElement("a");
-        link.href = poi.source_url;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = poi.source_url;
-        p.appendChild(link);
-        details.append(summary, p);
+        summary.textContent = "Verified Sources";
+        details.appendChild(summary);
+        [poi.source_url, poi.website].filter(Boolean).forEach((href) => {
+          const p = document.createElement("p");
+          const link = document.createElement("a");
+          link.href = href;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = href;
+          p.appendChild(link);
+          details.appendChild(p);
+        });
         item.appendChild(details);
       }
 

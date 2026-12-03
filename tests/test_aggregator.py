@@ -10,7 +10,8 @@ from sightseeing.models import Coordinates
 from sightseeing.services.aggregator import GeoAggregator
 from sightseeing.services.nominatim import NominatimService
 from sightseeing.services.overpass import OverpassService
-from sightseeing.services.wikipedia import WikipediaService
+from sightseeing.services.wikidata import WikidataService
+from sightseeing.services.wikipedia import WikipediaService, parse_wiki_sections
 
 
 @pytest.mark.asyncio
@@ -324,3 +325,141 @@ async def test_aggregator_edge_fallback_when_overpass_down_and_tight_radius_empt
     assert len(pois) == 1
     assert pois[0].name == "Plaza Independencia (Mendoza)"
     assert 200.0 <= pois[0].distance_m <= 260.0
+
+
+@pytest.mark.asyncio
+async def test_aggregator_enriches_top_pois_with_wiki_sections_and_wikidata() -> None:
+    sample_article = (
+        "La Casa Rosada es la sede del Poder Ejecutivo.\n\n"
+        "== Historia ==\nInaugurada sobre los cimientos del Fuerte de Buenos Aires en 1898.\n\n"
+        "== Referencias ==\nBibliografía omitida."
+    )
+    sections = parse_wiki_sections(sample_article)
+    assert "Historia" in sections
+    assert "Referencias" not in sections
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get("https://nominatim.openstreetmap.org/reverse").mock(
+            return_value=httpx.Response(
+                200,
+                json={"display_name": "Plaza de Mayo, Buenos Aires", "address": {"city": "Buenos Aires"}},
+            )
+        )
+        mock.get("https://es.wikipedia.org/w/api.php").mock(
+            side_effect=[
+                httpx.Response(
+                    200,
+                    json={
+                        "query": {
+                            "geosearch": [
+                                {"pageid": 101, "title": "Casa Rosada", "lat": -34.60805, "lon": -58.37027}
+                            ]
+                        }
+                    },
+                ),
+                httpx.Response(
+                    200,
+                    json={
+                        "query": {
+                            "pages": [
+                                {
+                                    "pageid": 101,
+                                    "title": "Casa Rosada",
+                                    "extract": "La Casa Rosada es la sede del Poder Ejecutivo nacional de la República Argentina.",
+                                    "fullurl": "https://es.wikipedia.org/wiki/Casa_Rosada",
+                                    "pageprops": {"wikibase_item": "Q478926"},
+                                }
+                            ]
+                        }
+                    },
+                ),
+                # Full article fetch during enrich_pois
+                httpx.Response(
+                    200,
+                    json={
+                        "query": {
+                            "pages": [{"pageid": 101, "title": "Casa Rosada", "extract": sample_article}]
+                        }
+                    },
+                ),
+            ]
+        )
+        mock.get("https://en.wikipedia.org/w/api.php").mock(
+            return_value=httpx.Response(200, json={"query": {"geosearch": []}})
+        )
+        mock.post("https://overpass.openstreetmap.fr/api/interpreter").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "elements": [
+                        {
+                            "type": "way",
+                            "id": 9001,
+                            "center": {"lat": -34.60806, "lon": -58.37028},
+                            "tags": {
+                                "name": "Casa Rosada",
+                                "historic": "palace",
+                                "opening_hours": "Sa-Su 10:00-18:00",
+                                "guided_tour": "yes",
+                            },
+                        }
+                    ]
+                },
+            )
+        )
+        mock.get("https://www.wikidata.org/w/api.php").mock(
+            side_effect=[
+                httpx.Response(
+                    200,
+                    json={
+                        "entities": {
+                            "Q478926": {
+                                "id": "Q478926",
+                                "claims": {
+                                    "P149": [
+                                        {
+                                            "mainsnak": {
+                                                "snaktype": "value",
+                                                "datavalue": {"value": {"id": "Q186363"}},
+                                            }
+                                        }
+                                    ],
+                                    "P856": [
+                                        {
+                                            "mainsnak": {
+                                                "snaktype": "value",
+                                                "datavalue": {"value": "https://www.casarosada.gob.ar/"},
+                                            }
+                                        }
+                                    ],
+                                },
+                            }
+                        }
+                    },
+                ),
+                httpx.Response(
+                    200,
+                    json={"entities": {"Q186363": {"labels": {"es": {"value": "eclecticismo"}}}}},
+                ),
+            ]
+        )
+
+        async with httpx.AsyncClient() as client:
+            nominatim = NominatimService(client, min_interval_sec=0.0)
+            wikipedia = WikipediaService(client)
+            overpass = OverpassService(client)
+            wikidata = WikidataService(client)
+            aggregator = GeoAggregator(nominatim, wikipedia, overpass, wikidata=wikidata)
+
+            coords = Coordinates(latitude=-34.6083, longitude=-58.3712)
+            _, pois = await aggregator.discover(coords, lang="es", radius_m=150)
+
+    assert len(pois) == 1
+    casa = pois[0]
+    assert casa.wikidata_id == "Q478926"
+    assert casa.architectural_style == "eclecticismo"
+    assert casa.website == "https://www.casarosada.gob.ar/"
+    assert casa.opening_hours == "Sa-Su 10:00-18:00"
+    assert casa.guided_tours == "yes"
+    assert "Historia" in casa.sections
+    assert "Fuerte de Buenos Aires" in casa.sections["Historia"]

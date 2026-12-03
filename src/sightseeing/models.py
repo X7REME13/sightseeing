@@ -49,7 +49,30 @@ class HistoricalPOI(BaseModel):
     start_date: str | None = None
     architect: str | None = None
     heritage: str | None = None
+    wikidata_id: str | None = None
+    architectural_style: str | None = None
+    material: str | None = None
+    height_m: float | None = None
+    opening_hours: str | None = None
+    fee: str | None = None
+    website: str | None = None
+    guided_tours: str | None = None
+    inscription: str | None = None
+    full_text: str = ""
+    sections: dict[str, str] = Field(default_factory=dict)
     score: float = 0.0
+
+
+class SpotHighlight(BaseModel):
+    """Structured travel dossier highlighting architecture, history, curiosities, and visits."""
+
+    name: str
+    distance_m: float | None = None
+    direction: str | None = None
+    architecture: str | None = None
+    history: str | None = None
+    curiosity: str | None = None
+    visitor_info: str | None = None
 
 
 class NarrationResult(BaseModel):
@@ -60,6 +83,7 @@ class NarrationResult(BaseModel):
     audio_script: str
     provider: str
     featured_pois: list[str] = Field(default_factory=list)
+    spot_cards: list[SpotHighlight] = Field(default_factory=list)
 
 
 class AudioAsset(BaseModel):

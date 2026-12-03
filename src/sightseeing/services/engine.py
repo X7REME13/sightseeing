@@ -509,6 +509,8 @@ class TourismEngine:
 
         snapshot = await self.db.get_session_snapshot(session_id)
         place: PlaceContext | None = snapshot.place if snapshot else None
+        if hasattr(self.aggregator, "enrich_pois"):
+            await self.aggregator.enrich_pois([poi], lang=effective_lang, max_items=1)
         narration = await self.narrator.narrate(
             place, [poi], lang=effective_lang, focus_single=True
         )

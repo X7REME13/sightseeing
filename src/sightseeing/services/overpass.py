@@ -34,6 +34,14 @@ class OverpassCandidate:
     heritage: str | None = None
     description: str | None = None
     wikipedia_tag: str | None = None
+    architectural_style: str | None = None
+    material: str | None = None
+    opening_hours: str | None = None
+    fee: str | None = None
+    website: str | None = None
+    guided_tours: str | None = None
+    inscription: str | None = None
+    wikidata_tag: str | None = None
 
 
 class OverpassService:
@@ -184,6 +192,16 @@ class OverpassService:
             if heritage_val is not None:
                 heritage_val = str(heritage_val)
 
+            architect_val = tags.get("architect") or tags.get("artist_name")
+            arch_style_val = tags.get("building:architecture") or tags.get("architecture")
+            material_val = tags.get("material")
+            hours_val = tags.get("opening_hours")
+            fee_val = tags.get("fee") or tags.get("charge")
+            website_val = tags.get("website") or tags.get("contact:website")
+            tours_val = tags.get("guided_tour") or tags.get("tours")
+            inscription_val = tags.get("inscription") or tags.get("memorial:text")
+            wikidata_val = tags.get("wikidata")
+
             candidates.append(
                 OverpassCandidate(
                     osm_id=osm_id,
@@ -192,13 +210,21 @@ class OverpassService:
                     longitude=float(elem_lon),
                     category=self._extract_category(tags),
                     start_date=str(tags["start_date"]).strip() if tags.get("start_date") else None,
-                    architect=str(tags["architect"]).strip() if tags.get("architect") else None,
+                    architect=str(architect_val).strip() if architect_val else None,
                     heritage=heritage_val,
                     description=(
                         str(tags.get(f"description:{lang}") or tags.get("description") or "").strip()
                         or None
                     ),
                     wikipedia_tag=str(tags["wikipedia"]).strip() if tags.get("wikipedia") else None,
+                    architectural_style=str(arch_style_val).strip().replace("_", " ") if arch_style_val else None,
+                    material=str(material_val).strip().replace("_", " ") if material_val else None,
+                    opening_hours=str(hours_val).strip() if hours_val else None,
+                    fee=str(fee_val).strip() if fee_val else None,
+                    website=str(website_val).strip() if website_val else None,
+                    guided_tours=str(tours_val).strip() if tours_val else None,
+                    inscription=str(inscription_val).strip() if inscription_val else None,
+                    wikidata_tag=str(wikidata_val).strip() if wikidata_val else None,
                 )
             )
         return candidates
