@@ -287,7 +287,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "• <code>/nearby</code> — Reanaliza tu última ubicación conocida\n"
             "• <code>/audio [walking|always|off]</code> — Audio automático solo al caminar, siempre o apagado\n"
             "• <code>/lang [es|en]</code> — Cambia idioma (español / inglés)\n"
-            "• <code>/radius &lt;30-3000&gt;</code> — Radio visual en metros (default 150 m)\n"
+            "• <code>/radius &lt;30-3000&gt;</code> — Radio de búsqueda en metros (default 100 m ≈ 1 cuadra)\n"
             "• <code>/map</code> — Enlace al mapa interactivo en tiempo real\n"
             "• <code>/status</code> — Estado de la sesión actual\n"
             "• <code>/reset</code> — Reinicia los monumentos ya narrados"
@@ -299,7 +299,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "• <code>/nearby</code> — Re-check landmarks near your last position\n"
             "• <code>/audio [walking|always|off]</code> — Auto voice notes while walking, always, or off\n"
             "• <code>/lang [es|en]</code> — Switch language (es / en)\n"
-            "• <code>/radius &lt;30-3000&gt;</code> — Line-of-sight search radius in meters (default 150 m)\n"
+            "• <code>/radius &lt;30-3000&gt;</code> — Block search radius in meters (default 100 m ≈ 1 block)\n"
             "• <code>/map</code> — Open live interactive map companion\n"
             "• <code>/status</code> — Current walking session statistics\n"
             "• <code>/reset</code> — Clear seen landmarks for this session"
@@ -378,9 +378,9 @@ async def cmd_radius(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     if not context.args:
         msg = (
-            f"📏 Radio actual: <b>{prefs.radius_m} m</b>. Uso: <code>/radius 150</code> (30–3000 m)."
+            f"📏 Radio actual: <b>{prefs.radius_m} m</b> (~1 cuadra = 100 m). Uso: <code>/radius 100</code> (30–3000 m)."
             if prefs.language == "es"
-            else f"📏 Current radius: <b>{prefs.radius_m} m</b>. Usage: <code>/radius 150</code> (30–3000 m)."
+            else f"📏 Current radius: <b>{prefs.radius_m} m</b> (~1 block = 100 m). Usage: <code>/radius 100</code> (30–3000 m)."
         )
         await update.message.reply_text(msg, parse_mode=ParseMode.HTML)
         return
@@ -554,7 +554,7 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         text = (
             "📊 <b>Estado de Sightseeing</b>\n"
             f"• Idioma: <b>{prefs.language.upper()}</b>\n"
-            f"• Radio visual: <b>{prefs.radius_m} m</b>\n"
+            f"• Radio (cuadra): <b>{prefs.radius_m} m</b>\n"
             f"• Audio guía: <b>{prefs.audio_mode}</b> ({engine.settings.tts_engine})\n"
             f"• Sesión activa: <code>{html.escape(session_label)}</code>\n"
             f"• Puntos GPS registrados: <b>{points_count}</b>\n"
@@ -564,7 +564,7 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         text = (
             "📊 <b>Sightseeing Status</b>\n"
             f"• Language: <b>{prefs.language.upper()}</b>\n"
-            f"• Line-of-sight radius: <b>{prefs.radius_m} m</b>\n"
+            f"• Block radius: <b>{prefs.radius_m} m</b>\n"
             f"• Audio guide: <b>{prefs.audio_mode}</b> ({engine.settings.tts_engine})\n"
             f"• Active session: <code>{html.escape(session_label)}</code>\n"
             f"• Tracked GPS points: <b>{points_count}</b>\n"
@@ -775,7 +775,7 @@ async def configure_bot_commands(application: Application) -> None:
         BotCommand("map", "Open live interactive walking map"),
         BotCommand("audio", "Audio mode: walking (auto while moving), always, or off"),
         BotCommand("lang", "Switch narration language (es/en)"),
-        BotCommand("radius", "Set line-of-sight radius in meters (30-3000)"),
+        BotCommand("radius", "Set block search radius in meters (default 100 m)"),
         BotCommand("status", "Show active session & discovery stats"),
         BotCommand("reset", "Reset seen landmarks for this session"),
         BotCommand("help", "Show command help"),

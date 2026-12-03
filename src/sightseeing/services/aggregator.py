@@ -85,6 +85,66 @@ def _is_macro_region(title: str, place: PlaceContext | None = None) -> bool:
     return False
 
 
+_ROAD_PREFIXES = (
+    "avenida ",
+    "avda ",
+    "av ",
+    "calle ",
+    "peatonal ",
+    "pasaje ",
+    "paseo ",
+    "boulevard ",
+    "blvd ",
+    "bv ",
+    "diagonal ",
+    "street ",
+    "st ",
+    "avenue ",
+    "ave ",
+    "road ",
+    "rd ",
+)
+
+
+def _normalize_street(name: str) -> str:
+    norm = normalize_poi_name(name)
+    for prefix in _ROAD_PREFIXES:
+        if norm.startswith(prefix):
+            norm = norm[len(prefix) :].strip()
+            break
+    return norm
+
+
+def _same_street(place_road: str | None, poi_street: str | None) -> bool | None:
+    if not place_road or not poi_street:
+        return None
+    road_norm = _normalize_street(place_road)
+    poi_norm = _normalize_street(poi_street)
+    if not road_norm or not poi_norm:
+        return None
+    if road_norm == poi_norm:
+        return True
+    if len(road_norm) >= 4 and len(poi_norm) >= 4 and (road_norm in poi_norm or poi_norm in road_norm):
+        return True
+    return False
+
+
+def _poi_matches_road(
+    place: PlaceContext | None,
+    poi_name: str,
+    poi_street: str | None,
+) -> bool | None:
+    if place is None or not place.road:
+        return None
+    street_match = _same_street(place.road, poi_street)
+    if street_match is not None:
+        return street_match
+    road_norm = _normalize_street(place.road)
+    if len(road_norm) >= 5 and road_norm in normalize_poi_name(poi_name):
+        return True
+    return None
+
+
 def _matches_osm_to_wiki(osm: OverpassCandidate, wiki: WikipediaCandidate) -> bool:
     osm_norm = normalize_poi_name(osm.name)
     wiki_norm = normalize_poi_name(wiki.title)
@@ -124,12 +184,14 @@ def _score_poi(
     summary_len: int,
     has_heritage: bool,
     has_osm_history: bool,
+    same_street: bool | None = None,
 ) -> float:
     proximity = max(0.0, 1.0 - (distance_m / max(40.0, float(radius_m)))) * 85.0
     wiki_bonus = 42.0 if has_wiki_summary else 0.0
     depth_bonus = min(15.0, summary_len / 120.0)
     heritage_bonus = 16.0 if has_heritage else 0.0
     osm_bonus = 8.0 if has_osm_history else 0.0
+    street_bonus = 18.0 if same_street is True else (-10.0 if same_street is False else 0.0)
     stub_penalty = -30.0 if (not has_wiki_summary and summary_len == 0 and not has_heritage) else 0.0
     macro_penalty = -120.0 if _is_macro_region(title, place) else 0.0
     return round(
@@ -138,6 +200,7 @@ def _score_poi(
         + depth_bonus
         + heritage_bonus
         + osm_bonus
+        + street_bonus
         + stub_penalty
         + macro_penalty,
         2,
@@ -180,7 +243,7 @@ class GeoAggregator:
         coords: Coordinates,
         *,
         lang: str = "es",
-        radius_m: int = 400,
+        radius_m: int = 100,
         limit: int = 12,
     ) -> tuple[PlaceContext | None, list[HistoricalPOI]]:
         """Gather nearby historical POIs and reverse-geocoded place context."""
@@ -267,6 +330,7 @@ class GeoAggregator:
                     website=matched_osm.website if matched_osm else None,
                     guided_tours=matched_osm.guided_tours if matched_osm else None,
                     inscription=matched_osm.inscription if matched_osm else None,
+                    street=matched_osm.street if matched_osm else None,
                     score=_score_poi(
                         dist,
                         radius_m,
@@ -276,6 +340,11 @@ class GeoAggregator:
                         summary_len=len(summary),
                         has_heritage=bool(matched_osm and matched_osm.heritage),
                         has_osm_history=matched_osm is not None,
+                        same_street=_poi_matches_road(
+                            place,
+                            wiki.title,
+                            matched_osm.street if matched_osm else None,
+                        ),
                     ),
                 )
             )
@@ -363,6 +432,7 @@ class GeoAggregator:
                     website=osm.website,
                     guided_tours=osm.guided_tours,
                     inscription=osm.inscription,
+                    street=osm.street,
                     score=_score_poi(
                         dist,
                         radius_m,
@@ -372,79 +442,23 @@ class GeoAggregator:
                         summary_len=len(summary),
                         has_heritage=bool(osm.heritage),
                         has_osm_history=True,
+                        same_street=_poi_matches_road(place, osm.name, osm.street),
                     ),
                 )
             )
 
-        non_macro = [p for p in pois if not _is_macro_region(p.name, place)]
-        has_rich_poi = any(
-            len(p.summary or "") >= 25 or p.wikipedia_pageid is not None
-            for p in non_macro
-        )
-        if non_macro:
-            pois = non_macro
-        else:
-            pois = []
+        pois = [p for p in pois if not _is_macro_region(p.name, place)]
 
-        if not has_rich_poi and radius_m < 260:
-            # Smart line-of-sight edge fallback when tight radius only yields empty OSM stubs or macro pages.
-            fallback_radius = min(260, max(250, radius_m * 2))
-            try:
-                fallback_wiki = await self.wikipedia.search_nearby(
-                    coords.latitude,
-                    coords.longitude,
-                    radius_m=fallback_radius,
-                    lang=lang,
-                    limit=6,
+        if radius_m <= 120 and place and place.road:
+            corner_sightline_m = max(45.0, float(radius_m) * 0.55)
+            pois = [
+                p
+                for p in pois
+                if not (
+                    _same_street(place.road, p.street) is False
+                    and p.distance_m > corner_sightline_m
                 )
-            except Exception as exc:
-                logger.warning("Wikipedia edge fallback failed: %s", exc)
-                fallback_wiki = []
-
-            existing_keys = {p.poi_key for p in pois}
-            fallback_pois: list[HistoricalPOI] = []
-            for wiki in fallback_wiki:
-                if wiki.poi_key in existing_keys or _is_macro_region(wiki.title, place):
-                    continue
-                dist = haversine_distance_m(
-                    coords.latitude, coords.longitude, wiki.latitude, wiki.longitude
-                )
-                if dist > float(fallback_radius):
-                    continue
-                bearing = initial_bearing_deg(
-                    coords.latitude, coords.longitude, wiki.latitude, wiki.longitude
-                )
-                fallback_pois.append(
-                    HistoricalPOI(
-                        poi_key=wiki.poi_key,
-                        name=wiki.title,
-                        latitude=wiki.latitude,
-                        longitude=wiki.longitude,
-                        distance_m=round(dist, 1),
-                        bearing_deg=round(bearing, 1),
-                        cardinal_direction=bearing_to_cardinal(bearing, lang=lang),
-                        relative_direction=relative_direction(coords.heading, bearing, lang=lang),
-                        walking_minutes=estimate_walking_minutes(dist),
-                        category=_infer_category(wiki.title, wiki.summary),
-                        summary=wiki.summary,
-                        source_url=wiki.source_url,
-                        image_url=wiki.image_url,
-                        wikipedia_pageid=wiki.pageid,
-                        wikidata_id=wiki.wikidata_id,
-                        score=_score_poi(
-                            dist,
-                            fallback_radius,
-                            title=wiki.title,
-                            place=place,
-                            has_wiki_summary=bool(wiki.summary),
-                            summary_len=len(wiki.summary),
-                            has_heritage=False,
-                            has_osm_history=False,
-                        ),
-                    )
-                )
-            fallback_pois.sort(key=lambda item: (item.distance_m, -item.score))
-            pois = pois + fallback_pois[:2]
+            ]
 
         pois.sort(key=lambda item: (-item.score, item.distance_m))
         top_pois = pois[:limit]

@@ -20,7 +20,7 @@
   const state = {
     sessionId: new URLSearchParams(window.location.search).get("session"),
     language: "es",
-    radiusM: 150,
+    radiusM: 100,
     audioEnabled: true,
     watchId: null,
     eventSource: null,
@@ -399,7 +399,7 @@
     }
     const snap = await resp.json();
     state.language = snap.language || "es";
-    state.radiusM = snap.radius_m || 150;
+    state.radiusM = snap.radius_m || 100;
     els.settingLanguage.value = state.language;
     els.settingRadius.value = String(state.radiusM);
     els.radiusReadout.textContent = `${state.radiusM} m`;
@@ -704,7 +704,7 @@
       const health = await fetch("/api/health").then((r) => r.json());
       if (!state.sessionId) {
         state.language = health.default_language || "es";
-        state.radiusM = health.default_radius_m || 150;
+        state.radiusM = health.default_radius_m || 100;
         els.settingLanguage.value = state.language;
         els.settingRadius.value = String(state.radiusM);
         els.radiusReadout.textContent = `${state.radiusM} m`;

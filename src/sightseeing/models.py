@@ -58,6 +58,7 @@ class HistoricalPOI(BaseModel):
     website: str | None = None
     guided_tours: str | None = None
     inscription: str | None = None
+    street: str | None = None
     full_text: str = ""
     sections: dict[str, str] = Field(default_factory=dict)
     score: float = 0.0
@@ -101,10 +102,10 @@ class UserPreferences(BaseModel):
 
     chat_id: int
     language: Literal["es", "en"] = "es"
-    radius_m: int = Field(default=150, ge=30, le=3000)
+    radius_m: int = Field(default=100, ge=30, le=3000)
     audio_enabled: bool = True
     audio_mode: Literal["walking", "always", "off"] = "walking"
-    min_move_m: float = Field(default=25.0, ge=5.0, le=1000.0)
+    min_move_m: float = Field(default=20.0, ge=5.0, le=1000.0)
     cooldown_sec: int = Field(default=20, ge=0, le=3600)
 
 
@@ -144,7 +145,7 @@ class SessionSnapshot(BaseModel):
     source: Literal["telegram", "web"]
     chat_id: int | None = None
     language: Literal["es", "en"] = "es"
-    radius_m: int = 150
+    radius_m: int = 100
     is_active: bool = True
     current_location: Coordinates | None = None
     place: PlaceContext | None = None

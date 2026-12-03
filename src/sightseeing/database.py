@@ -41,7 +41,7 @@ class Database:
         self,
         db_path: Path,
         default_language: str = "es",
-        default_radius_m: int = 150,
+        default_radius_m: int = 100,
         default_audio_mode: Literal["walking", "always", "off"] = "walking",
     ) -> None:
         self.db_path = db_path
@@ -74,10 +74,10 @@ class Database:
             CREATE TABLE IF NOT EXISTS user_preferences (
                 chat_id INTEGER PRIMARY KEY,
                 language TEXT NOT NULL DEFAULT 'es',
-                radius_m INTEGER NOT NULL DEFAULT 150,
+                radius_m INTEGER NOT NULL DEFAULT 100,
                 audio_enabled INTEGER NOT NULL DEFAULT 1,
                 audio_mode TEXT NOT NULL DEFAULT 'walking',
-                min_move_m REAL NOT NULL DEFAULT 25.0,
+                min_move_m REAL NOT NULL DEFAULT 20.0,
                 cooldown_sec INTEGER NOT NULL DEFAULT 20,
                 updated_at TEXT NOT NULL
             );
@@ -88,7 +88,7 @@ class Database:
                 chat_id INTEGER,
                 telegram_message_id INTEGER,
                 language TEXT NOT NULL DEFAULT 'es',
-                radius_m INTEGER NOT NULL DEFAULT 150,
+                radius_m INTEGER NOT NULL DEFAULT 100,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 last_lat REAL,
                 last_lon REAL,
@@ -167,7 +167,7 @@ class Database:
         self,
         chat_id: int,
         *,
-        min_move_m: float = 25.0,
+        min_move_m: float = 20.0,
         cooldown_sec: int = 20,
     ) -> UserPreferences:
         """Fetch preferences for `chat_id` or insert defaults if absent."""

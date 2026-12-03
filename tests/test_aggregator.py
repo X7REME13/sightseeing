@@ -6,6 +6,7 @@ import httpx
 import pytest
 import respx
 
+from sightseeing.config import Settings
 from sightseeing.models import Coordinates
 from sightseeing.services.aggregator import GeoAggregator
 from sightseeing.services.nominatim import NominatimService
@@ -95,10 +96,9 @@ async def test_aggregator_merges_wikipedia_and_overpass_with_fallback() -> None:
             ]
         )
 
-        # First two Overpass mirrors fail (504), third mirror succeeds.
+        # First Overpass mirror fails (504), second mirror succeeds.
         mock.post("https://overpass.openstreetmap.fr/api/interpreter").mock(return_value=httpx.Response(504))
-        mock.post("https://overpass-api.de/api/interpreter").mock(return_value=httpx.Response(504))
-        mock.post("https://overpass.kumi.systems/api/interpreter").mock(
+        mock.post("https://overpass-api.de/api/interpreter").mock(
             return_value=httpx.Response(
                 200,
                 json={
@@ -259,29 +259,32 @@ async def test_aggregator_strict_radius_macro_exclusion_and_osm_wiki_enrichment(
 
 
 @pytest.mark.asyncio
-async def test_aggregator_edge_fallback_when_overpass_down_and_tight_radius_empty() -> None:
+async def test_aggregator_enforces_strict_same_block_radius_no_expansion() -> None:
     with respx.mock(assert_all_called=False) as mock:
         mock.get("https://nominatim.openstreetmap.org/reverse").mock(
             return_value=httpx.Response(
                 200,
                 json={
-                    "display_name": "Sarmiento, Ciudad de Mendoza, Mendoza, Argentina",
-                    "address": {"road": "Sarmiento", "city": "Ciudad de Mendoza", "country": "Argentina"},
+                    "display_name": "9 de Julio, Ciudad de Mendoza, Mendoza, Argentina",
+                    "address": {"road": "9 de Julio", "city": "Ciudad de Mendoza", "country": "Argentina"},
                 },
             )
         )
 
-        # Primary 150m pass has 0 hits on es & en; fallback 260m pass finds Mendoza (macro) + Plaza Independencia (237m)
-        mock.get("https://es.wikipedia.org/w/api.php").mock(
+        # Even if Wikipedia returns a distant POI (~240 m) and Overpass fails, never expand beyond 100 m.
+        es_route = mock.get("https://es.wikipedia.org/w/api.php").mock(
             side_effect=[
-                httpx.Response(200, json={"query": {"geosearch": []}}),
                 httpx.Response(
                     200,
                     json={
                         "query": {
                             "geosearch": [
-                                {"pageid": 10, "title": "Mendoza (Argentina)", "lat": -32.8901, "lon": -68.8424},
-                                {"pageid": 280781, "title": "Plaza Independencia (Mendoza)", "lat": -32.8901, "lon": -68.8449},
+                                {
+                                    "pageid": 7023788,
+                                    "title": "Edificio Gómez (Mendoza)",
+                                    "lat": -32.890944,
+                                    "lon": -68.839278,
+                                }
                             ]
                         }
                     },
@@ -291,27 +294,23 @@ async def test_aggregator_edge_fallback_when_overpass_down_and_tight_radius_empt
                     json={
                         "query": {
                             "pages": [
-                                {"pageid": 10, "title": "Mendoza (Argentina)", "extract": "Capital provincial."},
                                 {
-                                    "pageid": 280781,
-                                    "title": "Plaza Independencia (Mendoza)",
-                                    "extract": "La Plaza Independencia es la plaza mayor de Mendoza.",
-                                    "fullurl": "https://es.wikipedia.org/wiki/Plaza_Independencia_(Mendoza)",
-                                },
+                                    "pageid": 7023788,
+                                    "title": "Edificio Gómez (Mendoza)",
+                                    "extract": "Edificio histórico en Avenida San Martín.",
+                                }
                             ]
                         }
                     },
                 ),
             ]
         )
-        mock.get("https://en.wikipedia.org/w/api.php").mock(
+        en_route = mock.get("https://en.wikipedia.org/w/api.php").mock(
             return_value=httpx.Response(200, json={"query": {"geosearch": []}})
         )
 
-        # All Overpass mirrors fail quickly
         mock.post("https://overpass.openstreetmap.fr/api/interpreter").mock(return_value=httpx.Response(504))
         mock.post("https://overpass-api.de/api/interpreter").mock(return_value=httpx.Response(502))
-        mock.post("https://overpass.kumi.systems/api/interpreter").mock(return_value=httpx.Response(200, text="<html></html>"))
 
         async with httpx.AsyncClient() as client:
             nominatim = NominatimService(client, min_interval_sec=0.0)
@@ -319,12 +318,101 @@ async def test_aggregator_edge_fallback_when_overpass_down_and_tight_radius_empt
             overpass = OverpassService(client)
             aggregator = GeoAggregator(nominatim, wikipedia, overpass)
 
-            coords = Coordinates(latitude=-32.890124, longitude=-68.842349)
-            _, pois = await aggregator.discover(coords, lang="es", radius_m=150)
+            coords = Coordinates(latitude=-32.889466, longitude=-68.840612)
+            _, pois = await aggregator.discover(coords, lang="es", radius_m=100)
 
-    assert len(pois) == 1
-    assert pois[0].name == "Plaza Independencia (Mendoza)"
-    assert 200.0 <= pois[0].distance_m <= 260.0
+    assert pois == []
+    geosearch_radii = [
+        int(call.request.url.params["gsradius"])
+        for call in list(es_route.calls) + list(en_route.calls)
+        if call.request.url.params.get("list") == "geosearch"
+    ]
+    assert geosearch_radii == [100, 100]
+
+
+@pytest.mark.asyncio
+async def test_aggregator_same_block_street_filtering_and_heritage_category() -> None:
+    cfg = Settings(_env_file=None, telegram_bot_token="", gemini_api_key="")
+    assert cfg.default_radius_m == 100
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get("https://nominatim.openstreetmap.org/reverse").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "display_name": "Espejo, Ciudad de Mendoza, Mendoza, Argentina",
+                    "address": {"road": "Espejo", "city": "Ciudad de Mendoza", "country": "Argentina"},
+                },
+            )
+        )
+        mock.get("https://es.wikipedia.org/w/api.php").mock(
+            return_value=httpx.Response(200, json={"query": {"geosearch": []}})
+        )
+        mock.get("https://en.wikipedia.org/w/api.php").mock(
+            return_value=httpx.Response(200, json={"query": {"geosearch": []}})
+        )
+        mock.post("https://overpass-api.de/api/interpreter").mock(return_value=httpx.Response(504))
+        mock.post("https://overpass.openstreetmap.fr/api/interpreter").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "elements": [
+                        {
+                            "type": "node",
+                            "id": 1001,
+                            "lat": -32.89026,
+                            "lon": -68.84080,
+                            "tags": {
+                                "name": "Templo Paralelo",
+                                "amenity": "place_of_worship",
+                                "addr:street": "Sarmiento",
+                            },
+                        },
+                        {
+                            "type": "node",
+                            "id": 1002,
+                            "lat": -32.88950,
+                            "lon": -68.84040,
+                            "tags": {
+                                "name": "Esquina Patrimonial",
+                                "heritage": "4",
+                                "addr:street": "9 de Julio",
+                            },
+                        },
+                        {
+                            "type": "way",
+                            "id": 1003,
+                            "center": {"lat": -32.88950, "lon": -68.84150},
+                            "tags": {
+                                "name": "Teatro Espejo",
+                                "amenity": "theatre",
+                                "addr:street": "Espejo",
+                                "heritage": "1",
+                            },
+                        },
+                    ]
+                },
+            )
+        )
+
+        async with httpx.AsyncClient() as client:
+            nominatim = NominatimService(client, min_interval_sec=0.0)
+            wikipedia = WikipediaService(client)
+            overpass = OverpassService(client)
+            aggregator = GeoAggregator(nominatim, wikipedia, overpass)
+
+            coords = Coordinates(latitude=-32.88950, longitude=-68.84080)
+            _, pois = await aggregator.discover(coords, lang="es", radius_m=100)
+
+    names = [p.name for p in pois]
+    assert "Templo Paralelo" not in names
+    assert set(names) == {"Esquina Patrimonial", "Teatro Espejo"}
+    assert all(p.distance_m <= 100.0 for p in pois)
+
+    by_name = {p.name: p for p in pois}
+    assert by_name["Esquina Patrimonial"].category == "heritage site"
+    assert by_name["Teatro Espejo"].street == "Espejo"
+    assert by_name["Teatro Espejo"].score > by_name["Esquina Patrimonial"].score
 
 
 @pytest.mark.asyncio
@@ -452,7 +540,7 @@ async def test_aggregator_enriches_top_pois_with_wiki_sections_and_wikidata() ->
             aggregator = GeoAggregator(nominatim, wikipedia, overpass, wikidata=wikidata)
 
             coords = Coordinates(latitude=-34.6083, longitude=-58.3712)
-            _, pois = await aggregator.discover(coords, lang="es", radius_m=150)
+            _, pois = await aggregator.discover(coords, lang="es", radius_m=100)
 
     assert len(pois) == 1
     casa = pois[0]

@@ -566,11 +566,11 @@ class GeminiNarrator:
         if not pois:
             if lang == "es":
                 msg = (
-                    f"Estás en {location_label}, pero no encontré lugares históricos a la vista "
-                    "dentro del radio actual. Seguí caminando o ampliá el radio con /radius 250."
+                    f"Estás en {location_label}, pero no encontré hitos históricos documentados en esta cuadra "
+                    "(dentro del radio actual). Seguí caminando o ampliá el radio con /radius 200."
                 )
                 return NarrationResult(
-                    headline=f"Sin hitos a la vista en {location_label}",
+                    headline=f"Sin hitos en esta cuadra ({location_label})",
                     chat_summary=msg,
                     audio_script=msg,
                     provider="grounded-fallback",
@@ -578,11 +578,11 @@ class GeminiNarrator:
                     spot_cards=[],
                 )
             msg = (
-                f"You are near {location_label}, but no documented historic landmarks are within "
-                "sight in your current radius. Keep walking or expand it with /radius 250."
+                f"You are near {location_label}, but no documented historic landmarks are on this block "
+                "within your current radius. Keep walking or expand it with /radius 200."
             )
             return NarrationResult(
-                headline=f"No landmarks in sight near {location_label}",
+                headline=f"No landmarks on this block near {location_label}",
                 chat_summary=msg,
                 audio_script=msg,
                 provider="grounded-fallback",

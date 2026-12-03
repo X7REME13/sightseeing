@@ -211,7 +211,7 @@ class WikipediaService:
         self,
         lat: float,
         lon: float,
-        radius_m: int = 150,
+        radius_m: int = 100,
         lang: str = "es",
         limit: int = 12,
     ) -> list[WikipediaCandidate]:

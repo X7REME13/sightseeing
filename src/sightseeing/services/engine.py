@@ -101,7 +101,7 @@ class TourismEngine:
         coords: Coordinates,
         *,
         lang: str = "es",
-        radius_m: int = 150,
+        radius_m: int = 100,
         generate_audio: bool = True,
         session_id: str | None = None,
     ) -> DiscoveryResponse:
@@ -177,7 +177,7 @@ class TourismEngine:
         query: str,
         *,
         lang: str = "es",
-        radius_m: int = 150,
+        radius_m: int = 100,
         generate_audio: bool = True,
         session_id: str | None = None,
     ) -> DiscoveryResponse | None:

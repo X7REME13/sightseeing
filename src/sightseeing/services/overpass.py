@@ -16,7 +16,6 @@ DEFAULT_USER_AGENT = "Sightseeing/0.1 (+https://github.com/X7REME13/sightseeing)
 DEFAULT_OVERPASS_MIRRORS = (
     "https://overpass.openstreetmap.fr/api/interpreter",
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
 )
 
 
@@ -42,6 +41,7 @@ class OverpassCandidate:
     guided_tours: str | None = None
     inscription: str | None = None
     wikidata_tag: str | None = None
+    street: str | None = None
 
 
 class OverpassService:
@@ -94,8 +94,10 @@ class OverpassService:
         }
         for key in ("historic", "tourism", "heritage"):
             value = tags.get(key)
-            if isinstance(value, str) and value.strip() and value.lower() != "yes":
-                return value.strip().replace("_", " ")
+            if isinstance(value, str):
+                cleaned = value.strip()
+                if cleaned and cleaned.lower() != "yes" and not cleaned.isdigit():
+                    return cleaned.replace("_", " ")
         amenity = tags.get("amenity")
         if isinstance(amenity, str) and amenity in amenity_map:
             return amenity_map[amenity]
@@ -132,7 +134,7 @@ class OverpassService:
         self,
         lat: float,
         lon: float,
-        radius_m: int = 150,
+        radius_m: int = 100,
         lang: str = "es",
     ) -> list[OverpassCandidate]:
         """Race OSM Overpass mirrors concurrently so slow mirrors never stall discovery."""
@@ -201,6 +203,7 @@ class OverpassService:
             tours_val = tags.get("guided_tour") or tags.get("tours")
             inscription_val = tags.get("inscription") or tags.get("memorial:text")
             wikidata_val = tags.get("wikidata")
+            street_val = tags.get("addr:street")
 
             candidates.append(
                 OverpassCandidate(
@@ -225,6 +228,7 @@ class OverpassService:
                     guided_tours=str(tours_val).strip() if tours_val else None,
                     inscription=str(inscription_val).strip() if inscription_val else None,
                     wikidata_tag=str(wikidata_val).strip() if wikidata_val else None,
+                    street=str(street_val).strip() if street_val else None,
                 )
             )
         return candidates
