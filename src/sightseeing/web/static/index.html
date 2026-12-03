@@ -54,8 +54,8 @@
         <button id="gps-toggle-btn" type="button" class="btn btn-accent" aria-pressed="false">
           Live GPS
         </button>
-        <button id="open-sim-btn" type="button" class="btn btn-secondary">
-          Walk Simulator
+        <button id="open-nearby-btn" type="button" class="btn btn-secondary">
+          Nearby Places
         </button>
         <button id="open-settings-btn" type="button" class="btn btn-ghost">
           Settings
@@ -79,7 +79,7 @@
           </div>
           <p id="place-subtitle" class="place-subtitle">No location selected yet</p>
           <div id="narration-body" class="narration-body">
-            Select a point on the map or launch the Walk Simulator to hear grounded historical context and audio narration.
+            Select a point on the map, enable Live GPS, or open Nearby Places to uncover verified historical context and audio guides.
           </div>
           <div class="narration-actions">
             <button id="listen-audio-btn" type="button" class="btn btn-secondary" hidden>
@@ -139,29 +139,24 @@
     </form>
   </dialog>
 
-  <dialog id="sim-dialog" class="modal-dialog" closedby="any" aria-labelledby="sim-title">
+  <dialog id="nearby-dialog" class="modal-dialog modal-dialog-wide" closedby="any" aria-labelledby="nearby-title">
     <form method="dialog" class="dialog-card">
       <div class="dialog-header">
-        <h2 id="sim-title">Live Walk Simulator</h2>
-        <button type="submit" value="close" class="btn btn-ghost" aria-label="Close simulator">Close</button>
+        <h2 id="nearby-title">Nearby Places</h2>
+        <button type="submit" value="close" class="btn btn-ghost" aria-label="Close nearby places">Close</button>
       </div>
       <div class="dialog-body">
-        <p class="dialog-note">
-          Simulate continuous GPS movement through real landmarks to test geofencing, breadcrumb tracking, and POI deduplication from your desktop.
-        </p>
-        <label class="field">
-          <span>Choose Historic Route</span>
-          <select id="sim-route">
-            <option value="buenos_aires">Buenos Aires — Plaza de Mayo &amp; Monserrat</option>
-            <option value="rome">Rome — Colosseum to Roman Forum</option>
-          </select>
-        </label>
-        <div class="sim-controls">
-          <button id="sim-start-btn" type="button" class="btn btn-primary">Start Auto-Walk</button>
-          <button id="sim-step-btn" type="button" class="btn btn-secondary">Next Step</button>
-          <button id="sim-stop-btn" type="button" class="btn btn-ghost">Stop</button>
+        <div class="nearby-toolbar">
+          <div class="nearby-chips" role="group" aria-label="Search distance">
+            <button type="button" class="btn btn-chip" data-nearby-radius="100" aria-pressed="false">This Block (100 m)</button>
+            <button type="button" class="btn btn-chip" data-nearby-radius="300" aria-pressed="true">Nearby (300 m)</button>
+            <button type="button" class="btn btn-chip" data-nearby-radius="600" aria-pressed="false">Area (600 m)</button>
+          </div>
+          <button id="nearby-gps-btn" type="button" class="btn btn-secondary">Use My GPS</button>
         </div>
-        <p id="sim-progress" class="sim-progress">Step 0 / 0</p>
+        <p id="nearby-origin" class="dialog-note">Searching around your current position...</p>
+        <p id="nearby-status" class="dialog-note" hidden></p>
+        <ul id="nearby-list" class="nearby-list"></ul>
       </div>
     </form>
   </dialog>

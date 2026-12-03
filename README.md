@@ -9,7 +9,7 @@ Share your **Live Location** in Telegram while walking through any city: as you 
 - **Telegram Live Location Streaming:** Handles both initial `message.location` drops and continuous `edited_message.location` updates with accuracy filtering, Haversine movement thresholds, cooldown timers, and SQLite POI deduplication.
 - **Grounded Multi-Source Knowledge (Zero Hallucinations):** Concurrently gathers facts from Wikipedia GeoSearch (with batch extracts/thumbnails), OpenStreetMap Overpass (`historic`, `heritage`, `tourism`), and Nominatim reverse geocoding, then grounds Google Gemini (`gemini-2.5-flash`) strictly on those verified sources (with an automatic deterministic fallback if offline or without an API key).
 - **Google Audio Guide (`sendVoice` & Browser Player):** Primary synthesis via **Google Gemini Native TTS** (`gemini-2.5-flash-preview-tts`) with automatic fallback to **Google `gTTS`**, transcoded via `ffmpeg` into **OGG/Opus** for Telegram voice notes and **MP3** for web playback, cached on disk by content hash.
-- **Interactive Leaflet Map Companion:** Mobile-first web app powered by FastAPI and Server-Sent Events (SSE) featuring live walking breadcrumbs, click-to-discover pins, city search, browser GPS `watchPosition`, and a built-in desktop **Walk Simulator**.
+- **Interactive Leaflet Map Companion:** Mobile-first web app powered by FastAPI and Server-Sent Events (SSE) featuring live walking breadcrumbs, click-to-discover pins, city search, browser GPS `watchPosition`, and a read-only **Nearby Places** browser (`100 m`, `300 m`, `600 m`).
 
 ## Architecture
 
@@ -56,7 +56,7 @@ sightseeing
 uvicorn sightseeing.web.app:create_app --factory --host 0.0.0.0 --port 8000
 ```
 
-Open `http://localhost:8000` in your browser to explore any city, click anywhere on the map, or launch the **Walk Simulator**.
+Open `http://localhost:8000` in your browser to explore any city, click anywhere on the map, or open **Nearby Places**.
 
 ### Run with Docker Compose
 
@@ -90,6 +90,7 @@ docker compose up -d --build
 
 - `GET /api/health` — Service readiness and active integrations
 - `POST /api/discover` — Discover historical POIs around `{latitude, longitude}`
+- `POST /api/nearby` — Read-only nearby places lookup around `{latitude, longitude}` without mutating session history
 - `POST /api/explore` — Forward-geocode `{query}` and discover nearby history
 - `POST /api/sessions` — Create a new web walking session
 - `GET /api/sessions/{session_id}` — Fetch full snapshot (`track_points`, `seen_pois`, settings)

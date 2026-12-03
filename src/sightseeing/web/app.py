@@ -31,6 +31,7 @@ from sightseeing.models import (
     HistoricalPOI,
     LiveUpdateOutcome,
     NarrationResult,
+    PlaceContext,
     SessionSnapshot,
 )
 from sightseeing.services.aggregator import GeoAggregator
@@ -97,6 +98,26 @@ class NarratePoiResponse(BaseModel):
     poi: HistoricalPOI
     narration: NarrationResult
     audio_url: str | None = None
+
+
+class NearbyRequest(BaseModel):
+    """Payload for `POST /api/nearby`."""
+
+    latitude: float = Field(ge=-90.0, le=90.0)
+    longitude: float = Field(ge=-180.0, le=180.0)
+    heading: float | None = Field(default=None, ge=0.0, le=360.0)
+    language: Literal["es", "en"] | None = None
+    radius_m: int = Field(default=300, ge=30, le=3000)
+    limit: int = Field(default=15, ge=1, le=30)
+
+
+class NearbyResponse(BaseModel):
+    """Read-only nearby landmarks payload without mutating session history."""
+
+    coordinates: Coordinates
+    place: PlaceContext | None = None
+    radius_m: int
+    pois: list[HistoricalPOI] = Field(default_factory=list)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -231,6 +252,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if result is None:
             raise HTTPException(status_code=404, detail=f"Place not found: {body.query}")
         return result
+
+    @app.post("/api/nearby", response_model=NearbyResponse)
+    async def api_nearby(body: NearbyRequest, request: Request) -> NearbyResponse:
+        engine: TourismEngine = request.app.state.engine
+        coords = Coordinates(
+            latitude=body.latitude,
+            longitude=body.longitude,
+            heading=body.heading,
+        )
+        place, pois = await engine.aggregator.discover(
+            coords,
+            lang=body.language or cfg.default_language,
+            radius_m=body.radius_m,
+            limit=body.limit,
+            enrich=False,
+        )
+        pois.sort(key=lambda item: (item.distance_m, -item.score))
+        return NearbyResponse(
+            coordinates=coords,
+            place=place,
+            radius_m=body.radius_m,
+            pois=pois,
+        )
 
     @app.post("/api/sessions")
     async def api_create_session(

@@ -245,6 +245,7 @@ class GeoAggregator:
         lang: str = "es",
         radius_m: int = 100,
         limit: int = 12,
+        enrich: bool = True,
     ) -> tuple[PlaceContext | None, list[HistoricalPOI]]:
         """Gather nearby historical POIs and reverse-geocoded place context."""
         place_task = self.nominatim.reverse_geocode(coords.latitude, coords.longitude, lang=lang)
@@ -462,7 +463,8 @@ class GeoAggregator:
 
         pois.sort(key=lambda item: (-item.score, item.distance_m))
         top_pois = pois[:limit]
-        await self.enrich_pois(top_pois, lang=lang, max_items=2)
+        if enrich:
+            await self.enrich_pois(top_pois, lang=lang, max_items=2)
         return place, top_pois
 
     async def enrich_pois(

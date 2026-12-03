@@ -1,31 +1,15 @@
 (() => {
   "use strict";
 
-  const SIM_ROUTES = {
-    buenos_aires: [
-      { lat: -34.6083, lon: -58.3721, heading: 90, label: "Plaza de Mayo Center" },
-      { lat: -34.6083, lon: -58.3715, heading: 90, label: "Pirámide de Mayo" },
-      { lat: -34.6081, lon: -58.3704, heading: 85, label: "Casa Rosada Facade" },
-      { lat: -34.6075, lon: -58.3733, heading: 300, label: "Buenos Aires Metropolitan Cathedral" },
-      { lat: -34.6088, lon: -58.3738, heading: 220, label: "Historic Cabildo" },
-    ],
-    rome: [
-      { lat: 41.8902, lon: 12.4922, heading: 295, label: "Colosseum West Gate" },
-      { lat: 41.8898, lon: 12.4906, heading: 280, label: "Arch of Constantine" },
-      { lat: 41.8907, lon: 12.4886, heading: 295, label: "Arch of Titus" },
-      { lat: 41.8925, lon: 12.4853, heading: 305, label: "Roman Forum Heart" },
-    ],
-  };
-
   const state = {
     sessionId: new URLSearchParams(window.location.search).get("session"),
     language: "es",
     radiusM: 100,
+    nearbyRadiusM: 300,
     audioEnabled: true,
+    lastCoords: null,
     watchId: null,
     eventSource: null,
-    simTimer: null,
-    simIndex: 0,
     map: null,
     userMarker: null,
     accuracyCircle: null,
@@ -39,7 +23,7 @@
     exploreForm: document.getElementById("explore-form"),
     exploreInput: document.getElementById("explore-input"),
     gpsToggleBtn: document.getElementById("gps-toggle-btn"),
-    openSimBtn: document.getElementById("open-sim-btn"),
+    openNearbyBtn: document.getElementById("open-nearby-btn"),
     openSettingsBtn: document.getElementById("open-settings-btn"),
     sessionBadge: document.getElementById("session-badge"),
     statusText: document.getElementById("status-text"),
@@ -58,12 +42,12 @@
     radiusReadout: document.getElementById("radius-readout"),
     settingAudio: document.getElementById("setting-audio"),
     resetSessionBtn: document.getElementById("reset-session-btn"),
-    simDialog: document.getElementById("sim-dialog"),
-    simRoute: document.getElementById("sim-route"),
-    simStartBtn: document.getElementById("sim-start-btn"),
-    simStepBtn: document.getElementById("sim-step-btn"),
-    simStopBtn: document.getElementById("sim-stop-btn"),
-    simProgress: document.getElementById("sim-progress"),
+    nearbyDialog: document.getElementById("nearby-dialog"),
+    nearbyOrigin: document.getElementById("nearby-origin"),
+    nearbyStatus: document.getElementById("nearby-status"),
+    nearbyList: document.getElementById("nearby-list"),
+    nearbyGpsBtn: document.getElementById("nearby-gps-btn"),
+    nearbyChips: Array.from(document.querySelectorAll("[data-nearby-radius]")),
   };
 
   function setStatus(badgeText, badgeKind, message) {
@@ -100,6 +84,11 @@
   }
 
   function updateUserPosition(lat, lon, accuracyM, recenter = true) {
+    state.lastCoords = {
+      latitude: lat,
+      longitude: lon,
+      heading: state.lastCoords?.heading ?? null,
+    };
     if (!state.map) return;
 
     const latLng = [lat, lon];
@@ -506,6 +495,7 @@
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const outcome = await resp.json();
+    state.lastCoords = { latitude: lat, longitude: lon, heading: heading ?? null };
     updateUserPosition(lat, lon, accuracyM, true);
 
     if (outcome.should_notify && outcome.discovery) {
@@ -583,24 +573,205 @@
     );
   }
 
-  async function runSimulatorStep() {
-    const route = SIM_ROUTES[els.simRoute.value] || SIM_ROUTES.buenos_aires;
-    if (state.simIndex >= route.length) {
-      stopSimulator();
-      els.simProgress.textContent = `Completed (${route.length} / ${route.length})`;
-      return;
-    }
-    const step = route[state.simIndex];
-    const isInitial = state.simIndex === 0;
-    state.simIndex += 1;
-    els.simProgress.textContent = `Step ${state.simIndex} / ${route.length}: ${step.label}`;
-    await sendLiveStep(step.lat, step.lon, 10, step.heading, isInitial, step.label);
+  function getBrowserLocationOnce() {
+    return new Promise((resolve, reject) => {
+      if (!("geolocation" in navigator)) {
+        reject(new Error("Geolocation is unavailable in this browser."));
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          resolve({
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+            heading: Number.isFinite(pos.coords.heading) ? pos.coords.heading : null,
+          });
+        },
+        (err) => reject(err),
+        { enableHighAccuracy: true, maximumAge: 15000, timeout: 7000 }
+      );
+    });
   }
 
-  function stopSimulator() {
-    if (state.simTimer) {
-      window.clearInterval(state.simTimer);
-      state.simTimer = null;
+  async function resolveNearbyOrigin(forceGps = false) {
+    if (forceGps || !state.lastCoords) {
+      try {
+        const pos = await getBrowserLocationOnce();
+        state.lastCoords = {
+          latitude: pos.latitude,
+          longitude: pos.longitude,
+          heading: pos.heading,
+        };
+        updateUserPosition(pos.latitude, pos.longitude, pos.accuracy, true);
+        return {
+          latitude: pos.latitude,
+          longitude: pos.longitude,
+          heading: pos.heading,
+          source: "GPS",
+          gpsNotice: null,
+        };
+      } catch (err) {
+        if (forceGps) {
+          const fallbackLabel = state.lastCoords ? "Current pin" : "Map center";
+          const notice = `${err.message || "GPS unavailable."} Using ${fallbackLabel.toLowerCase()}.`;
+          if (state.lastCoords) {
+            return {
+              latitude: state.lastCoords.latitude,
+              longitude: state.lastCoords.longitude,
+              heading: state.lastCoords.heading ?? null,
+              source: fallbackLabel,
+              gpsNotice: notice,
+            };
+          }
+          const center = state.map ? state.map.getCenter() : { lat: -34.6083, lng: -58.3712 };
+          return {
+            latitude: center.lat,
+            longitude: center.lng,
+            heading: null,
+            source: fallbackLabel,
+            gpsNotice: notice,
+          };
+        }
+      }
+    }
+    if (state.lastCoords) {
+      return {
+        latitude: state.lastCoords.latitude,
+        longitude: state.lastCoords.longitude,
+        heading: state.lastCoords.heading ?? null,
+        source: "Current pin",
+        gpsNotice: null,
+      };
+    }
+    const center = state.map ? state.map.getCenter() : { lat: -34.6083, lng: -58.3712 };
+    return {
+      latitude: center.lat,
+      longitude: center.lng,
+      heading: null,
+      source: "Map center",
+      gpsNotice: null,
+    };
+  }
+
+  function syncNearbyChipState() {
+    els.nearbyChips.forEach((chip) => {
+      const radiusVal = Number(chip.dataset.nearbyRadius);
+      chip.setAttribute("aria-pressed", String(radiusVal === state.nearbyRadiusM));
+    });
+  }
+
+  function renderNearbyPlaces(pois) {
+    els.nearbyList.innerHTML = "";
+    pois.forEach((poi) => {
+      const item = document.createElement("li");
+      item.className = "nearby-item";
+
+      const top = document.createElement("div");
+      top.className = "nearby-item-top";
+      const title = document.createElement("h3");
+      title.textContent = poi.name;
+      const cat = document.createElement("span");
+      cat.className = "pill pill-gold";
+      cat.textContent = poi.category || "landmark";
+      top.append(title, cat);
+      item.appendChild(top);
+
+      const walkLabel = poi.walking_minutes <= 0.5 ? "< 1 min walk" : `${poi.walking_minutes} min walk`;
+      const metaParts = [
+        `${Math.round(poi.distance_m)} m`,
+        walkLabel,
+        poi.relative_direction || poi.cardinal_direction || "",
+        poi.street || "",
+      ].filter(Boolean);
+      const meta = document.createElement("div");
+      meta.className = "nearby-meta";
+      meta.textContent = metaParts.join(" · ");
+      item.appendChild(meta);
+
+      if (poi.summary) {
+        const excerpt = document.createElement("p");
+        excerpt.className = "nearby-excerpt";
+        excerpt.textContent = poi.summary;
+        item.appendChild(excerpt);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "nearby-actions";
+
+      const inspectBtn = document.createElement("button");
+      inspectBtn.type = "button";
+      inspectBtn.className = "btn btn-primary";
+      inspectBtn.textContent = "Inspect Spot";
+      inspectBtn.addEventListener("click", async () => {
+        els.nearbyDialog.close();
+        await discoverAt(poi.latitude, poi.longitude);
+      });
+
+      const mapBtn = document.createElement("button");
+      mapBtn.type = "button";
+      mapBtn.className = "btn btn-secondary";
+      mapBtn.textContent = "Show on Map";
+      mapBtn.addEventListener("click", () => {
+        els.nearbyDialog.close();
+        renderPois(pois);
+        if (state.map) {
+          state.map.setView([poi.latitude, poi.longitude], 17, { animate: true });
+        }
+        setStatus("Nearby", "live", `Showing ${pois.length} places around ${poi.name}`);
+      });
+
+      actions.append(inspectBtn, mapBtn);
+      item.appendChild(actions);
+      els.nearbyList.appendChild(item);
+    });
+  }
+
+  async function loadNearbyPlaces({ forceGps = false } = {}) {
+    syncNearbyChipState();
+    els.nearbyList.innerHTML = "";
+    els.nearbyStatus.textContent = "Finding nearby historical places...";
+    els.nearbyStatus.hidden = false;
+
+    try {
+      const origin = await resolveNearbyOrigin(forceGps);
+      const resp = await fetch("/api/nearby", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          latitude: origin.latitude,
+          longitude: origin.longitude,
+          heading: origin.heading,
+          language: state.language,
+          radius_m: state.nearbyRadiusM,
+          limit: 15,
+        }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+
+      const placeLabel = data.place
+        ? [data.place.road, data.place.city].filter(Boolean).join(", ") || data.place.display_name
+        : `${origin.latitude.toFixed(4)}, ${origin.longitude.toFixed(4)}`;
+      els.nearbyOrigin.textContent = `${placeLabel} (${origin.source} · ${data.radius_m} m)`;
+
+      if (!data.pois || data.pois.length === 0) {
+        const emptyMsg = `No documented places found within ${data.radius_m} m. Try switching to 300 m or 600 m.`;
+        els.nearbyStatus.textContent = origin.gpsNotice ? `${origin.gpsNotice} ${emptyMsg}` : emptyMsg;
+        els.nearbyStatus.hidden = false;
+        return;
+      }
+
+      if (origin.gpsNotice) {
+        els.nearbyStatus.textContent = origin.gpsNotice;
+        els.nearbyStatus.hidden = false;
+      } else {
+        els.nearbyStatus.hidden = true;
+      }
+      renderNearbyPlaces(data.pois);
+    } catch (err) {
+      els.nearbyStatus.textContent = `Could not load nearby places: ${err.message}`;
+      els.nearbyStatus.hidden = false;
     }
   }
 
@@ -643,10 +814,20 @@
       els.settingsDialog.showModal();
     });
 
-    els.openSimBtn.addEventListener("click", () => {
-      const route = SIM_ROUTES[els.simRoute.value] || SIM_ROUTES.buenos_aires;
-      els.simProgress.textContent = `Step ${state.simIndex} / ${route.length}`;
-      els.simDialog.showModal();
+    els.openNearbyBtn.addEventListener("click", () => {
+      els.nearbyDialog.showModal();
+      loadNearbyPlaces({ forceGps: false });
+    });
+
+    els.nearbyGpsBtn.addEventListener("click", () => {
+      loadNearbyPlaces({ forceGps: true });
+    });
+
+    els.nearbyChips.forEach((chip) => {
+      chip.addEventListener("click", () => {
+        state.nearbyRadiusM = Number(chip.dataset.nearbyRadius) || 300;
+        loadNearbyPlaces({ forceGps: false });
+      });
     });
 
     els.settingLanguage.addEventListener("change", () => {
@@ -668,32 +849,6 @@
         method: "POST",
       });
       setStatus("Reset", "neutral", "Seen landmarks cleared.");
-    });
-
-    els.simRoute.addEventListener("change", () => {
-      stopSimulator();
-      state.simIndex = 0;
-      const route = SIM_ROUTES[els.simRoute.value] || SIM_ROUTES.buenos_aires;
-      els.simProgress.textContent = `Step 0 / ${route.length}`;
-    });
-
-    els.simStepBtn.addEventListener("click", async () => {
-      await runSimulatorStep();
-    });
-
-    els.simStartBtn.addEventListener("click", async () => {
-      stopSimulator();
-      state.simIndex = 0;
-      state.trailCoords = [];
-      if (state.trailLine) state.trailLine.setLatLngs([]);
-      els.simDialog.close();
-      await runSimulatorStep();
-      state.simTimer = window.setInterval(runSimulatorStep, 5000);
-    });
-
-    els.simStopBtn.addEventListener("click", () => {
-      stopSimulator();
-      els.simProgress.textContent = "Stopped";
     });
   }
 

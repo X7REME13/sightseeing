@@ -80,6 +80,9 @@ async def test_fastapi_endpoints_end_to_end_mocked(tmp_settings: Settings) -> No
                 home = await client.get("/")
                 assert home.status_code == 200
                 assert "Sightseeing" in home.text
+                assert "Nearby Places" in home.text
+                assert "Walk Simulator" not in home.text
+                assert "sim-dialog" not in home.text
 
                 health = await client.get("/api/health")
                 assert health.status_code == 200
@@ -123,10 +126,23 @@ async def test_fastapi_endpoints_end_to_end_mocked(tmp_settings: Settings) -> No
                 bad_audio = await client.get("/api/audio/invalid_id!!")
                 assert bad_audio.status_code == 400
 
-                # 5. Session snapshot & reset
+                # 5. Session snapshot, read-only /api/nearby, & reset
                 snap_resp = await client.get(f"/api/sessions/{session_id}")
                 assert snap_resp.status_code == 200
                 assert len(snap_resp.json()["seen_pois"]) == 3
+
+                nearby_resp = await client.post(
+                    "/api/nearby",
+                    json={"latitude": -34.6083, "longitude": -58.3712, "radius_m": 350, "language": "es"},
+                )
+                assert nearby_resp.status_code == 200
+                nearby_data = nearby_resp.json()
+                assert nearby_data["radius_m"] == 350
+                assert len(nearby_data["pois"]) == 3
+                distances = [p["distance_m"] for p in nearby_data["pois"]]
+                assert distances == sorted(distances)
+                snap_after_nearby = await client.get(f"/api/sessions/{session_id}")
+                assert len(snap_after_nearby.json()["seen_pois"]) == 3
 
                 narrate_poi = await client.post(
                     f"/api/sessions/{session_id}/poi/wp:es:501/narrate"
