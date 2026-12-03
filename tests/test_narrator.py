@@ -90,6 +90,7 @@ async def test_narrator_extracts_four_pillar_dossier_from_sections_and_tags(
         cardinal_direction="O",
         walking_minutes=1.7,
         category="plaza",
+        address="Patricias Mendocinas 1100, Ciudad de Mendoza",
         summary="La Plaza Independencia es un espacio urbano inaugurado en 1863.",
         architect="Julio Balloffet",
         architectural_style="neoclásico",
@@ -126,6 +127,12 @@ async def test_narrator_extracts_four_pillar_dossier_from_sections_and_tags(
     assert len(result.spot_cards) == 1
     card = result.spot_cards[0]
     assert isinstance(card, SpotHighlight)
+    assert card.address == "Patricias Mendocinas 1100, Ciudad de Mendoza"
+    assert card.latitude == poi.latitude
+    assert card.longitude == poi.longitude
+    assert card.direction is None
+    assert "Patricias Mendocinas 1100" in result.audio_script
+    assert "hacia el O" not in result.audio_script
     assert card.architecture is not None and "neoclásico" in card.architecture
     assert card.history is not None and "1861" in card.history
     assert card.curiosity is not None and ("Friso" in card.curiosity or "Aguas Danzantes" in card.curiosity)

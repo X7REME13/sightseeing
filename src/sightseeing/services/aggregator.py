@@ -145,6 +145,19 @@ def _poi_matches_road(
     return None
 
 
+def _format_street_address(
+    road: str | None,
+    house_number: str | None = None,
+    city: str | None = None,
+) -> str | None:
+    line = " ".join(part.strip() for part in (road, house_number) if part and part.strip())
+    if not line:
+        return None
+    if city and city.strip() and city.strip().lower() not in line.lower():
+        return f"{line}, {city.strip()}"
+    return line
+
+
 def _matches_osm_to_wiki(osm: OverpassCandidate, wiki: WikipediaCandidate) -> bool:
     osm_norm = normalize_poi_name(osm.name)
     wiki_norm = normalize_poi_name(wiki.title)
@@ -332,6 +345,15 @@ class GeoAggregator:
                     guided_tours=matched_osm.guided_tours if matched_osm else None,
                     inscription=matched_osm.inscription if matched_osm else None,
                     street=matched_osm.street if matched_osm else None,
+                    address=(
+                        _format_street_address(
+                            matched_osm.street,
+                            matched_osm.housenumber,
+                            place.city if place else None,
+                        )
+                        if matched_osm
+                        else None
+                    ),
                     score=_score_poi(
                         dist,
                         radius_m,
@@ -434,6 +456,11 @@ class GeoAggregator:
                     guided_tours=osm.guided_tours,
                     inscription=osm.inscription,
                     street=osm.street,
+                    address=_format_street_address(
+                        osm.street,
+                        osm.housenumber,
+                        place.city if place else None,
+                    ),
                     score=_score_poi(
                         dist,
                         radius_m,
@@ -545,3 +572,19 @@ class GeoAggregator:
                         poi.height_m = facts.height_m
                     if not poi.website and facts.website:
                         poi.website = facts.website
+
+            if not poi.address and self.nominatim is not None:
+                try:
+                    poi_place = await self.nominatim.reverse_geocode(
+                        poi.latitude, poi.longitude, lang=lang
+                    )
+                except Exception as exc:
+                    logger.warning("POI reverse geocode failed for %r: %s", poi.name, exc)
+                    poi_place = None
+                if poi_place:
+                    formatted = _format_street_address(
+                        poi_place.road, poi_place.house_number, poi_place.city
+                    )
+                    poi.address = formatted or poi_place.display_name
+                    if not poi.street and poi_place.road:
+                        poi.street = poi_place.road

@@ -22,6 +22,7 @@ class PlaceContext(BaseModel):
 
     display_name: str
     road: str | None = None
+    house_number: str | None = None
     neighborhood: str | None = None
     city: str | None = None
     country: str | None = None
@@ -59,6 +60,7 @@ class HistoricalPOI(BaseModel):
     guided_tours: str | None = None
     inscription: str | None = None
     street: str | None = None
+    address: str | None = None
     full_text: str = ""
     sections: dict[str, str] = Field(default_factory=dict)
     score: float = 0.0
@@ -70,6 +72,9 @@ class SpotHighlight(BaseModel):
     name: str
     distance_m: float | None = None
     direction: str | None = None
+    address: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
     architecture: str | None = None
     history: str | None = None
     curiosity: str | None = None

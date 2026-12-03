@@ -247,9 +247,7 @@ def _matching_sections(sections: dict[str, str], keywords: tuple[str, ...]) -> l
 
 def _extract_spot_highlight(poi: HistoricalPOI, lang: str) -> SpotHighlight:
     """Build a 4-pillar grounded dossier directly from Wikipedia sections, Wikidata, and OSM tags."""
-    direction = poi.relative_direction or (
-        f"hacia el {poi.cardinal_direction}" if lang == "es" else f"to the {poi.cardinal_direction}"
-    )
+    direction = poi.relative_direction
     sections = poi.sections or {}
     full_pool_text = " ".join(sections.values()) if sections else (poi.full_text or poi.summary)
     all_sentences = _split_sentences(full_pool_text)
@@ -397,6 +395,9 @@ def _extract_spot_highlight(poi: HistoricalPOI, lang: str) -> SpotHighlight:
         name=poi.name,
         distance_m=round(poi.distance_m),
         direction=direction,
+        address=poi.address or poi.street,
+        latitude=poi.latitude,
+        longitude=poi.longitude,
         architecture=architecture_text,
         history=history_text,
         curiosity=curiosity_text,
@@ -410,6 +411,15 @@ def _format_spot_card_text(card: SpotHighlight, lang: str) -> str:
     if card.direction:
         loc_suffix += f" ({card.direction})"
     lines = [f"🏛️ {card.name}{loc_suffix}"]
+
+    loc_parts: list[str] = []
+    if card.address:
+        loc_parts.append(card.address)
+    if card.latitude is not None and card.longitude is not None:
+        loc_parts.append(f"{card.latitude:.6f}, {card.longitude:.6f}")
+    if loc_parts:
+        label = "Ubicación" if lang == "es" else "Location"
+        lines.append(f"• {label}: {' · '.join(loc_parts)}")
 
     if lang == "es":
         if card.architecture:
@@ -602,9 +612,14 @@ class GeminiNarrator:
             for card in spot_cards:
                 chat_blocks.append(_format_spot_card_text(card, "es"))
 
-            spoken_parts = [
-                f"A la vista cerca de {location_label}, a {round(lead.distance_m)} metros {lead_card.direction}, está {lead.name}."
-            ]
+            spoken_loc = f"A {round(lead.distance_m)} metros"
+            if lead_card.direction:
+                spoken_loc += f" {lead_card.direction}"
+            if lead_card.address:
+                spoken_loc += f", en {lead_card.address},"
+            else:
+                spoken_loc += " de tu posición"
+            spoken_parts = [f"{spoken_loc} está {lead.name}."]
             if lead_card.architecture:
                 spoken_parts.append(_trim_sentences(lead_card.architecture, 140))
             if lead_card.history:
@@ -626,9 +641,14 @@ class GeminiNarrator:
         for card in spot_cards:
             chat_blocks.append(_format_spot_card_text(card, "en"))
 
-        spoken_parts = [
-            f"Within sight near {location_label}, {round(lead.distance_m)} meters {lead_card.direction}, stands {lead.name}."
-        ]
+        spoken_loc = f"{round(lead.distance_m)} meters"
+        if lead_card.direction:
+            spoken_loc += f" {lead_card.direction}"
+        else:
+            spoken_loc += " away"
+        if lead_card.address:
+            spoken_loc += f", at {lead_card.address},"
+        spoken_parts = [f"{spoken_loc} stands {lead.name}."]
         if lead_card.architecture:
             spoken_parts.append(_trim_sentences(lead_card.architecture, 140))
         if lead_card.history:
@@ -682,8 +702,17 @@ class GeminiNarrator:
                 data = _GeminiNarrationSchema.model_validate(json.loads(raw_text))
 
             spot_cards = data.spot_cards or [
-                _extract_spot_highlight(p, normalized_lang) for p in pois[:2]
+                _extract_spot_highlight(p, normalized_lang) for p in target_pois
             ]
+            by_norm_name = {p.name.strip().lower(): p for p in target_pois}
+            for idx, card in enumerate(spot_cards):
+                matched = by_norm_name.get(card.name.strip().lower())
+                if matched is None and idx < len(target_pois):
+                    matched = target_pois[idx]
+                if matched is not None:
+                    card.address = card.address or matched.address or matched.street
+                    card.latitude = matched.latitude
+                    card.longitude = matched.longitude
             return NarrationResult(
                 headline=data.headline.strip(),
                 chat_summary=data.chat_summary.strip(),

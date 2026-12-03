@@ -82,6 +82,7 @@ async def test_fastapi_endpoints_end_to_end_mocked(tmp_settings: Settings) -> No
                 assert "Sightseeing" in home.text
                 assert "Nearby Places" in home.text
                 assert "Start Live GPS" in home.text
+                assert "recenter-gps-btn" in home.text
                 assert "Visited Places" in home.text
                 assert "explore-form" not in home.text
                 assert "explore-input" not in home.text

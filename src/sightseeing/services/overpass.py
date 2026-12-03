@@ -42,6 +42,7 @@ class OverpassCandidate:
     inscription: str | None = None
     wikidata_tag: str | None = None
     street: str | None = None
+    housenumber: str | None = None
 
 
 class OverpassService:
@@ -204,6 +205,7 @@ class OverpassService:
             inscription_val = tags.get("inscription") or tags.get("memorial:text")
             wikidata_val = tags.get("wikidata")
             street_val = tags.get("addr:street")
+            housenumber_val = tags.get("addr:housenumber")
 
             candidates.append(
                 OverpassCandidate(
@@ -229,6 +231,7 @@ class OverpassService:
                     inscription=str(inscription_val).strip() if inscription_val else None,
                     wikidata_tag=str(wikidata_val).strip() if wikidata_val else None,
                     street=str(street_val).strip() if street_val else None,
+                    housenumber=str(housenumber_val).strip() if housenumber_val else None,
                 )
             )
         return candidates

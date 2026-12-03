@@ -74,6 +74,7 @@ class NominatimService:
         return PlaceContext(
             display_name=payload.get("display_name") or city or "Unknown location",
             road=address.get("road") or address.get("pedestrian") or address.get("square"),
+            house_number=address.get("house_number"),
             neighborhood=neighborhood,
             city=city,
             country=address.get("country"),
@@ -102,7 +103,7 @@ class NominatimService:
                     "format": "jsonv2",
                     "addressdetails": 1,
                     "accept-language": lang,
-                    "zoom": 17,
+                    "zoom": 18,
                 },
             )
             if not isinstance(data, dict) or data.get("error"):

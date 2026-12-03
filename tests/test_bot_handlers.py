@@ -74,6 +74,7 @@ async def test_telegram_commands_and_live_location_flow(
         cardinal_direction="E",
         walking_minutes=0.5,
         category="palace",
+        address="Balcarce 50, Buenos Aires",
         summary="Historic presidential palace in Buenos Aires.",
         source_url="https://es.wikipedia.org/wiki/Casa_Rosada",
     )
@@ -140,7 +141,12 @@ async def test_telegram_commands_and_live_location_flow(
     await on_location(live_start_upd, _make_context(engine, bot))  # type: ignore[arg-type]
     assert bot.send_message.await_count == 1
     assert bot.send_voice.await_count == 1
-    assert "Casa Rosada" in bot.send_message.await_args.kwargs["text"]
+    sent_text = bot.send_message.await_args.kwargs["text"]
+    assert "Casa Rosada" in sent_text
+    assert "Balcarce 50, Buenos Aires" in sent_text
+    assert "https://www.google.com/maps/search/?api=1&amp;query=-34.608000,-58.370300" in sent_text
+    assert "-34.608000, -58.370300" in sent_text
+    assert "to the E" not in sent_text
 
     # 3. Subsequent `edited_message` after walking into range of poi2
     engine.aggregator = FakeAggregator([poi1, poi2])  # type: ignore[assignment]

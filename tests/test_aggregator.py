@@ -430,7 +430,10 @@ async def test_aggregator_enriches_top_pois_with_wiki_sections_and_wikidata() ->
         mock.get("https://nominatim.openstreetmap.org/reverse").mock(
             return_value=httpx.Response(
                 200,
-                json={"display_name": "Plaza de Mayo, Buenos Aires", "address": {"city": "Buenos Aires"}},
+                json={
+                    "display_name": "Plaza de Mayo, Buenos Aires",
+                    "address": {"road": "Balcarce", "house_number": "50", "city": "Buenos Aires"},
+                },
             )
         )
         mock.get("https://es.wikipedia.org/w/api.php").mock(
@@ -545,6 +548,7 @@ async def test_aggregator_enriches_top_pois_with_wiki_sections_and_wikidata() ->
     assert len(pois) == 1
     casa = pois[0]
     assert casa.wikidata_id == "Q478926"
+    assert casa.address == "Balcarce 50, Buenos Aires"
     assert casa.architectural_style == "eclecticismo"
     assert casa.website == "https://www.casarosada.gob.ar/"
     assert casa.opening_hours == "Sa-Su 10:00-18:00"

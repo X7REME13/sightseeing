@@ -351,6 +351,11 @@ svg {
   color: var(--ink-primary);
 }
 
+.dossier-row dd a {
+  color: var(--terracotta-dark);
+  font-weight: 600;
+}
+
 .narration-actions {
   margin-block-start: 0.7rem;
 }
@@ -529,8 +534,29 @@ svg {
   inset-inline: 0.75rem;
   z-index: 500;
   display: flex;
+  align-items: center;
   justify-content: center;
+  gap: 0.5rem;
   pointer-events: none;
+}
+
+.btn-recenter {
+  pointer-events: auto;
+  inline-size: 46px;
+  block-size: 46px;
+  min-inline-size: 46px;
+  min-block-size: 46px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.86);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: var(--shadow-float);
+  backdrop-filter: blur(8px);
+}
+
+.btn-recenter:hover {
+  background: rgba(15, 23, 42, 0.96);
 }
 
 .btn-gps {

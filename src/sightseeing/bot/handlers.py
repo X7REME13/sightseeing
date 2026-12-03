@@ -92,6 +92,21 @@ def _format_spot_cards_html(cards: list[SpotHighlight], lang: str) -> str:
             dist += ")"
 
         rows = [f"🏛️ <b>{html.escape(card.name)}</b>{dist}"]
+        loc_parts: list[str] = []
+        if card.address:
+            loc_parts.append(html.escape(card.address))
+        if card.latitude is not None and card.longitude is not None:
+            coord_str = f"{card.latitude:.6f}, {card.longitude:.6f}"
+            gmaps_url = (
+                f"https://www.google.com/maps/search/?api=1&query={card.latitude:.6f},{card.longitude:.6f}"
+            )
+            map_link_label = "Abrir en Google Maps" if lang == "es" else "Open in Google Maps"
+            loc_parts.append(
+                f'<a href="{html.escape(gmaps_url, quote=True)}">{map_link_label}</a> (<code>{coord_str}</code>)'
+            )
+        if loc_parts:
+            loc_label = "Ubicación" if lang == "es" else "Location"
+            rows.append(f"📍 <b>{loc_label}:</b> {' · '.join(loc_parts)}")
         if lang == "es":
             if card.architecture:
                 rows.append(f"📐 <b>Arquitectura:</b> {html.escape(card.architecture)}")

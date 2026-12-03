@@ -8,6 +8,7 @@
     nearbyRadiusM: 300,
     audioEnabled: true,
     lastCoords: null,
+    hasCenteredOnce: false,
     watchId: null,
     eventSource: null,
     map: null,
@@ -21,6 +22,7 @@
   const els = {
     gpsToggleBtn: document.getElementById("gps-toggle-btn"),
     gpsBtnLabel: document.getElementById("gps-btn-label"),
+    recenterGpsBtn: document.getElementById("recenter-gps-btn"),
     visitedMapPill: document.getElementById("visited-map-pill"),
     visitedMapCount: document.getElementById("visited-map-count"),
     openNearbyBtn: document.getElementById("open-nearby-btn"),
@@ -83,13 +85,20 @@
     state.previewLayer = L.layerGroup().addTo(map);
     state.visitedLayer = L.layerGroup().addTo(map);
 
+    map.on("dragstart", () => {
+      state.hasCenteredOnce = true;
+    });
+    map.on("zoomstart", () => {
+      state.hasCenteredOnce = true;
+    });
+
     map.on("click", async (evt) => {
       const { lat, lng } = evt.latlng;
-      await discoverAt(lat, lng);
+      await discoverAt(lat, lng, { recenter: false });
     });
   }
 
-  function updateUserPosition(lat, lon, accuracyM, recenter = true) {
+  function updateUserPosition(lat, lon, accuracyM, recenter = false) {
     state.lastCoords = {
       latitude: lat,
       longitude: lon,
@@ -123,7 +132,8 @@
       }
     }
 
-    if (recenter) {
+    if (recenter || !state.hasCenteredOnce) {
+      state.hasCenteredOnce = true;
       state.map.setView(latLng, Math.max(state.map.getZoom(), 16), { animate: true });
     }
   }
@@ -140,12 +150,14 @@
       const labels =
         state.language === "es"
           ? {
+              loc: "Ubicación",
               arch: "Arquitectura",
               hist: "Historia",
               cur: "Qué notar",
               vis: "Visitas y datos",
             }
           : {
+              loc: "Location",
               arch: "Architecture",
               hist: "History",
               cur: "What to Notice",
@@ -168,6 +180,31 @@
 
         const dl = document.createElement("dl");
         dl.className = "dossier-list";
+
+        if (card.address || (typeof card.latitude === "number" && typeof card.longitude === "number")) {
+          const row = document.createElement("div");
+          row.className = "dossier-row";
+          const dt = document.createElement("dt");
+          dt.textContent = labels.loc;
+          const dd = document.createElement("dd");
+          if (card.address) {
+            dd.appendChild(document.createTextNode(card.address));
+          }
+          if (typeof card.latitude === "number" && typeof card.longitude === "number") {
+            if (card.address) dd.appendChild(document.createTextNode(" · "));
+            const link = document.createElement("a");
+            link.href = `https://www.google.com/maps/search/?api=1&query=${card.latitude.toFixed(6)},${card.longitude.toFixed(6)}`;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = "Google Maps";
+            dd.appendChild(link);
+            dd.appendChild(
+              document.createTextNode(` (${card.latitude.toFixed(5)}, ${card.longitude.toFixed(5)})`)
+            );
+          }
+          row.append(dt, dd);
+          dl.appendChild(row);
+        }
 
         const entries = [
           [labels.arch, card.architecture],
@@ -393,7 +430,7 @@
       const data = JSON.parse(evt.data);
       const coords = data.coordinates;
       if (coords) {
-        updateUserPosition(coords.latitude, coords.longitude, coords.accuracy_m, true);
+        updateUserPosition(coords.latitude, coords.longitude, coords.accuracy_m, false);
       }
     });
 
@@ -445,12 +482,13 @@
         snap.current_location.latitude,
         snap.current_location.longitude,
         snap.current_location.accuracy_m,
-        true
+        false
       );
     }
     if (snap.seen_pois && snap.seen_pois.length) {
       upsertVisitedPois([...snap.seen_pois].reverse());
       if (!snap.current_location && state.map) {
+        state.hasCenteredOnce = true;
         const bounds = L.latLngBounds(getVisitedArray().map((p) => [p.latitude, p.longitude]));
         state.map.fitBounds(bounds, { padding: [48, 48], maxZoom: 17 });
       }
@@ -468,7 +506,7 @@
     connectStream(sessionId);
   }
 
-  async function discoverAt(lat, lon) {
+  async function discoverAt(lat, lon, { recenter = false } = {}) {
     setStatus("Searching", "neutral", `Checking landmarks on this block (${lat.toFixed(4)}, ${lon.toFixed(4)})...`);
     try {
       const sessionId = await ensureSession();
@@ -487,7 +525,7 @@
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       if (state.previewLayer) state.previewLayer.clearLayers();
-      updateUserPosition(data.coordinates.latitude, data.coordinates.longitude, null, true);
+      updateUserPosition(data.coordinates.latitude, data.coordinates.longitude, null, recenter);
       renderNarration(data.narration, data.place, data.audio_url);
       upsertVisitedPois(data.pois);
       setStatus(
@@ -519,7 +557,7 @@
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const outcome = await resp.json();
     state.lastCoords = { latitude: lat, longitude: lon, heading: heading ?? null };
-    updateUserPosition(lat, lon, accuracyM, true);
+    updateUserPosition(lat, lon, accuracyM, false);
 
     if (outcome.should_notify && outcome.discovery) {
       if (state.previewLayer) state.previewLayer.clearLayers();
@@ -627,7 +665,7 @@
           longitude: pos.longitude,
           heading: pos.heading,
         };
-        updateUserPosition(pos.latitude, pos.longitude, pos.accuracy, true);
+        updateUserPosition(pos.latitude, pos.longitude, pos.accuracy, forceGps);
         return {
           latitude: pos.latitude,
           longitude: pos.longitude,
@@ -729,7 +767,7 @@
       inspectBtn.textContent = "Inspect Spot";
       inspectBtn.addEventListener("click", async () => {
         els.nearbyDialog.close();
-        await discoverAt(poi.latitude, poi.longitude);
+        await discoverAt(poi.latitude, poi.longitude, { recenter: true });
       });
 
       const mapBtn = document.createElement("button");
@@ -827,6 +865,25 @@
     });
 
     els.gpsToggleBtn.addEventListener("click", toggleGps);
+
+    els.recenterGpsBtn.addEventListener("click", async () => {
+      if (state.lastCoords && state.map) {
+        state.hasCenteredOnce = true;
+        state.map.setView(
+          [state.lastCoords.latitude, state.lastCoords.longitude],
+          Math.max(state.map.getZoom(), 16),
+          { animate: true }
+        );
+        return;
+      }
+      try {
+        const pos = await getBrowserLocationOnce();
+        updateUserPosition(pos.latitude, pos.longitude, pos.accuracy, true);
+        setStatus("Centered", "live", "Map centered on your current GPS location.");
+      } catch (err) {
+        setStatus("GPS Error", "neutral", err.message || "Could not get GPS location.");
+      }
+    });
 
     els.visitedMapPill.addEventListener("click", () => {
       const visited = getVisitedArray();
